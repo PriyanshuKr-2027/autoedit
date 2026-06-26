@@ -1,0 +1,65 @@
+# Dependency directories
+node_modules/
+
+# Build outputs
+dist/
+dist-package/
+.codex-test-dist/
+*.tsbuildinfo
+out/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Local cache and agent configs
+.gemini/
+.agents/
+.cache/
+
+# Large media files (videos, audios)
+*.mp4
+*.mkv
+*.avi
+*.mov
+*.webm
+*.mp3
+*.wav
+*.flac
+*.aac
+
+# Python virtual environments & caches
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+ENV/
+build/
+develop-eggs/
+downloads/
+eggs/
+.eggs/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# System / IDE files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

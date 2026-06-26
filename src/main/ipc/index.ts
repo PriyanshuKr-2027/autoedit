@@ -1,0 +1,47 @@
+import { registerProjectHandlers } from '../project.ipc';
+import { registerMediaHandlers } from '../media.ipc';
+import { registerExportHandlers } from '../export.ipc';
+import { registerPythonBridgeHandlers } from '../pythonBridge.ipc';
+import { registerFFmpegHandlers } from '../ffmpeg.ipc';
+import { registerTranscribeHandlers } from '../transcribe.ipc';
+import { registerBrollHandlers } from './broll.ipc';
+import { registerSoundsHandlers } from '../sounds.ipc';
+import { registerDirectorHandlers } from '../director.ipc';
+import { registerEffectsHandlers } from '../effects.ipc';
+import { registerTtsHandlers } from '../tts.ipc';
+import { registerLlmHandlers } from '../llm.ipc';
+import { registerSearchHandlers } from '../search.ipc';
+import { registerTimelineHandlers } from '../timeline.ipc';
+import { registerSettingsHandlers } from '../settings.ipc';
+import { registerModelsHandlers } from '../models.ipc';
+import { registerCaptionsHandlers } from '../captions.ipc';
+import { registerTransitionsHandlers } from '../transitions.ipc';
+import { registerCutHandlers } from '../cut.ipc';
+import { registerFontsHandlers } from '../fonts.ipc';
+import { registerSubtitlesHandlers } from '../subtitles.ipc';
+import { registerGenerateHandlers } from '../generate.ipc';
+
+export function registerIpcHandlers(): void {
+  registerProjectHandlers();
+  registerMediaHandlers();
+  registerExportHandlers();
+  registerPythonBridgeHandlers();
+  registerFFmpegHandlers();
+  registerTranscribeHandlers();
+  registerBrollHandlers();
+  registerSoundsHandlers();
+  registerDirectorHandlers();
+  registerEffectsHandlers();
+  registerTtsHandlers();
+  registerLlmHandlers();
+  registerSearchHandlers();
+  registerTimelineHandlers();
+  registerSettingsHandlers();
+  registerModelsHandlers();
+  registerCaptionsHandlers();
+  registerTransitionsHandlers();
+  registerCutHandlers();
+  registerFontsHandlers();
+  registerSubtitlesHandlers();
+  registerGenerateHandlers();
+}
