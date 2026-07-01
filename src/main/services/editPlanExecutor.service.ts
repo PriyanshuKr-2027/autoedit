@@ -5,51 +5,13 @@ import * as ttsService from './tts.service';
 import * as ffmpegService from './ffmpeg.service';
 import * as brollService from './broll.service';
 import * as soundsService from './sounds.service';
-import { runPython } from './pythonBridge.service';
+import { callPython } from './pythonBridge.service';
 import { addClip, addTrack, getTimeline, addAudioClipFromFile, setClipProperty } from '../timelineExecutor.service';
 import * as timelineExecutor from '../timelineExecutor.service';
 import { EditAction, EditPlan } from './director.service';
+import { addZoom, denoiseAudio } from './effects.service';
 
 export type BroadcastFn = (event: string, data: any) => void;
-
-// effectsService: wired to real ffmpeg zoom/denoise
-const effectsService = {
-  addZoom: async (videoPath: string, outputPath: string, params: any) => {
-    // Apply zoom via FFmpeg scale+crop filter using fluent-ffmpeg
-    const scale = params.scale ?? 1.3;
-    const info = await ffmpegService.probeVideo(videoPath);
-    const scaledW = Math.round((info.width || 1920) * scale);
-    const scaledH = Math.round((info.height || 1080) * scale);
-    const w = info.width || 1920;
-    const h = info.height || 1080;
-    await new Promise<void>((resolve, reject) => {
-      const { spawn } = require('child_process');
-      const ffmpegBin = (require('ffmpeg-static') || 'ffmpeg').replace('app.asar', 'app.asar.unpacked');
-      const cp = spawn(ffmpegBin, [
-        '-i', videoPath,
-        '-vf', `scale=${scaledW}:${scaledH},crop=${w}:${h}`,
-        '-c:a', 'copy', '-y', outputPath
-      ]);
-      cp.on('close', (code: number) => code === 0 ? resolve() : reject(new Error(`FFmpeg zoom exit ${code}`)));
-      cp.on('error', reject);
-    });
-  },
-  denoise: async (videoPath: string, outputPath: string) => {
-    // Audio denoising via FFmpeg anlmdn filter
-    await new Promise<void>((resolve, reject) => {
-      const { spawn } = require('child_process');
-      const ffmpegBin = (require('ffmpeg-static') || 'ffmpeg').replace('app.asar', 'app.asar.unpacked');
-      const cp = spawn(ffmpegBin, [
-        '-i', videoPath,
-        '-af', 'anlmdn=s=7:p=0.002:r=0.002:m=15',
-        '-c:v', 'copy', '-y', outputPath
-      ]);
-      cp.on('close', (code: number) => code === 0 ? resolve() : reject(new Error(`FFmpeg denoise exit ${code}`)));
-      cp.on('error', reject);
-    });
-  }
-};
-
 
 export async function executeAction(
   action: EditAction,
@@ -71,7 +33,12 @@ export async function executeAction(
 
     case 'ADD_ZOOM':
       console.log(`[Executor] executing ADD_ZOOM scale=${params.scale} dur=${duration}`);
-      await effectsService.addZoom(videoPath, outputPath, params);
+      await addZoom(videoPath, outputPath, {
+        startTime: start,
+        duration: duration,
+        scale: params.scale ?? 1.3,
+        zoomType: params.zoomType ?? 'punch'
+      });
       break;
 
     case 'REMOVE_ZOOM':
@@ -97,37 +64,47 @@ export async function executeAction(
     }
 
     case 'ADD_CAPTION': {
-      console.log(`[Executor] executing ADD_CAPTION style=${params.style}`);
+      console.log(`[Executor] executing ADD_CAPTION style=${params.style} (running Whisper transcription fallback chain)`);
+      const { syncToWhisper } = require('./subtitleSync.service');
+      const track = await syncToWhisper(videoPath, params.language || 'auto');
       const timeline = getTimeline();
+      const fps = timeline.fps || 30;
+      
       let subTrack = timeline.tracks.find((t) => t.name === 'Subtitles');
       if (!subTrack) {
         subTrack = addTrack('video', 'Subtitles');
       }
       
-      addClip(subTrack.id, {
-        id: `clip-caption-${Math.random().toString(36).substring(2, 9)}`,
-        mediaRef: 'text-asset',
-        startFrame: Math.round(start * (timeline.fps || 30)),
-        durationFrames: Math.round(duration * (timeline.fps || 30)),
-        trimStartFrame: 0,
-        speed: 1.0,
-        opacity: 1.0,
-        volume: 1.0,
-        fadeInFrames: 0,
-        fadeOutFrames: 0,
-        transform: { centerX: 0.5, centerY: 0.5, width: 1.0, height: 1.0, rotation: 0 },
-        crop: { x: 0, y: 0, width: 1.0, height: 1.0 },
-        mediaType: 'text',
-        textContent: params.text || params.word || 'Subtitle',
-        textStyle: {
-          fontFamily: 'Arial',
-          fontSize: 48,
-          color: '#FFFFFF',
-          alignment: 'center',
-          bold: true,
-          italic: false
-        }
-      });
+      for (const seg of track.segments) {
+        const startFrame = Math.round(seg.startSec * fps);
+        const endFrame = Math.round(seg.endSec * fps);
+        const durationFrames = endFrame - startFrame;
+        
+        addClip(subTrack.id, {
+          id: `clip-caption-${Math.random().toString(36).substring(2, 9)}`,
+          mediaRef: 'text-asset',
+          startFrame,
+          durationFrames,
+          trimStartFrame: 0,
+          speed: 1.0,
+          opacity: 1.0,
+          volume: 1.0,
+          fadeInFrames: 0,
+          fadeOutFrames: 0,
+          transform: { centerX: 0.5, centerY: 0.85, width: 0.8, height: 0.15, rotation: 0 },
+          crop: { x: 0, y: 0, width: 1.0, height: 1.0 },
+          mediaType: 'text',
+          textContent: seg.text,
+          textStyle: {
+            fontFamily: 'Arial',
+            fontSize: 36,
+            color: '#FFFFFF',
+            alignment: 'center',
+            bold: true,
+            italic: false
+          }
+        });
+      }
       break;
     }
 
@@ -197,10 +174,7 @@ export async function executeAction(
 
     case 'REMOVE_SILENCE':
       console.log(`[Executor] executing REMOVE_SILENCE start=${start} end=${end}`);
-      await runPython({
-        script: 'remove_silence.py',
-        args: [videoPath, outputPath, String(start), String(end)]
-      });
+      await ffmpegService.cutRange(videoPath, outputPath, start, end);
       break;
 
     case 'ADD_VOICEOVER': {
@@ -220,7 +194,7 @@ export async function executeAction(
 
     case 'DENOISE_AUDIO':
       console.log(`[Executor] executing DENOISE_AUDIO mode=${params.mode}`);
-      await effectsService.denoise(videoPath, outputPath);
+      await denoiseAudio(videoPath, outputPath, params.strength);
       break;
 
     case 'SET_SPEED': {

@@ -108,7 +108,7 @@ export function registerProjectIpcHandlers() {
     'project:save',
     async (_e, { projectDir, timeline, manifest }: { projectDir: string; timeline: Timeline; manifest: MediaManifest }) => {
       await saveProject(projectDir, timeline, manifest);
-      setTimeline(timeline, true);
+      setTimeline(timeline);
       setMediaManifest(manifest);
       setProjectDir(projectDir);
     }
@@ -128,7 +128,7 @@ export function registerProjectIpcHandlers() {
       if (result.canceled || !result.filePath) return null;
 
       await saveProject(result.filePath, timeline, manifest);
-      setTimeline(timeline, true);
+      setTimeline(timeline);
       setMediaManifest(manifest);
       setProjectDir(result.filePath);
       return result.filePath;
@@ -146,7 +146,7 @@ export function registerProjectIpcHandlers() {
     if (result.canceled || result.filePaths.length === 0) return null;
 
     const loaded = await loadProject(result.filePaths[0]);
-    setTimeline(loaded.timeline, true);
+    setTimeline(loaded.timeline);
     setMediaManifest(loaded.manifest);
     setProjectDir(loaded.projectDir);
     return loaded;
@@ -168,6 +168,14 @@ export function registerProjectIpcHandlers() {
       return resolveMediaPath(assetId, finalManifest, finalProjectDir);
     }
   );
+
+  ipcMain.handle('project:syncManifest', (_e, manifest: MediaManifest) => {
+    setMediaManifest(manifest);
+  });
+
+  ipcMain.handle('project:syncProjectDir', (_e, projectDir: string | null) => {
+    setProjectDir(projectDir);
+  });
 
   // project:importMedia — probes media files and returns ready-to-use asset objects
   ipcMain.handle('project:importMedia', async (_e, filePaths: string[]) => {

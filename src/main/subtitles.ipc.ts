@@ -12,6 +12,7 @@ import {
 } from './services/subtitleSync.service';
 import { burnCaptions } from './services/ffmpeg.service';
 import { SubtitleSegment, SubtitleStyle } from '../shared/types/subtitle';
+import { enqueueAsync } from './services/exportQueue.service';
 
 export function registerSubtitlesHandlers(): void {
   // --- subtitles:import ---
@@ -30,16 +31,23 @@ export function registerSubtitlesHandlers(): void {
 
   // --- subtitles:sync ---
   ipcMain.handle('subtitles:sync', async (_event, params: { clipPath: string; language?: string }) => {
-    try {
-      const { clipPath, language } = params;
-      if (!clipPath) {
-        throw new Error('No clip path provided for transcription');
-      }
-      return await syncToWhisper(clipPath, language);
-    } catch (err: any) {
-      console.error('[subtitles:sync] error:', err);
-      throw err;
-    }
+    const { clipPath, language } = params;
+    if (!clipPath) throw new Error('No clip path provided for transcription');
+
+    const jobId = `subtitles-sync-${Date.now()}`;
+
+    // Return jobId IMMEDIATELY — Whisper transcription runs in background queue
+    return enqueueAsync({
+      jobId,
+      type: 'transcribe',
+      payload: params,
+      handler: async (_job, broadcast) => {
+        broadcast('job:progress', { jobId, stage: 'Transcribing...', percent: 10 });
+        const result = await syncToWhisper(clipPath, language);
+        broadcast('job:progress', { jobId, stage: 'Done', percent: 100 });
+        return result;
+      },
+    });
   });
 
   // --- subtitles:export ---
@@ -93,58 +101,56 @@ export function registerSubtitlesHandlers(): void {
       _event,
       params: { videoPath: string; outputPath?: string; segments: SubtitleSegment[]; style: SubtitleStyle }
     ) => {
-      let tempAssPath = '';
-      try {
-        const { videoPath, segments, style } = params;
-        if (!videoPath || !segments || !style) {
-          throw new Error('Missing parameters for subtitles:bake');
-        }
-
-        // Prompt for output path if not provided
-        let outputPath = params.outputPath;
-        if (!outputPath) {
-          const { filePath, canceled } = await dialog.showSaveDialog({
-            title: 'Save Video with Subtitles',
-            defaultPath: path.join(
-              path.dirname(videoPath),
-              `${path.basename(videoPath, path.extname(videoPath))}_subtitled.mp4`
-            ),
-            filters: [{ name: 'MP4 Video', extensions: ['mp4'] }],
-          });
-          if (canceled || !filePath) {
-            return { success: false, error: 'Cancelled by user' };
-          }
-          outputPath = filePath;
-        }
-
-        // Generate the ASS file content
-        const assContent = exportASS(segments, style);
-        
-        // Write to temporary location
-        const workDir = path.join(os.tmpdir(), 'clipai-subtitles');
-        if (!fs.existsSync(workDir)) {
-          fs.mkdirSync(workDir, { recursive: true });
-        }
-        tempAssPath = path.join(workDir, `subs_${Date.now()}.ass`);
-        fs.writeFileSync(tempAssPath, assContent, 'utf8');
-
-        // Burn subtitles using FFmpeg
-        await burnCaptions(videoPath, tempAssPath, outputPath);
-
-        return { success: true, outputPath };
-      } catch (err: any) {
-        console.error('[subtitles:bake] error:', err);
-        return { success: false, error: err.message ?? String(err) };
-      } finally {
-        // Clean up temporary ASS file
-        if (tempAssPath && fs.existsSync(tempAssPath)) {
-          try {
-            fs.unlinkSync(tempAssPath);
-          } catch (e) {
-            console.error('[subtitles:bake] Failed to delete temp ASS file:', e);
-          }
-        }
+      const { videoPath, segments, style } = params;
+      if (!videoPath || !segments || !style) {
+        throw new Error('Missing parameters for subtitles:bake');
       }
+
+      // Dialog must run synchronously on main thread before firing the job
+      let outputPath = params.outputPath;
+      if (!outputPath) {
+        const { filePath, canceled } = await dialog.showSaveDialog({
+          title: 'Save Video with Subtitles',
+          defaultPath: path.join(
+            path.dirname(videoPath),
+            `${path.basename(videoPath, path.extname(videoPath))}_subtitled.mp4`
+          ),
+          filters: [{ name: 'MP4 Video', extensions: ['mp4'] }],
+        });
+        if (canceled || !filePath) {
+          return { success: false, error: 'Cancelled by user' };
+        }
+        outputPath = filePath;
+      }
+
+      const resolvedOutput = outputPath;
+      const jobId = `subtitles-bake-${Date.now()}`;
+
+      // Return jobId IMMEDIATELY — FFmpeg subtitle burn runs in background queue
+      return enqueueAsync({
+        jobId,
+        type: 'export',
+        payload: { videoPath, outputPath: resolvedOutput, segments, style },
+        handler: async (_job, broadcast) => {
+          broadcast('job:progress', { jobId, stage: 'Preparing subtitles...', percent: 10 });
+
+          const assContent = exportASS(segments, style);
+          const workDir = path.join(os.tmpdir(), 'clipai-subtitles');
+          if (!fs.existsSync(workDir)) fs.mkdirSync(workDir, { recursive: true });
+          const tempAssPath = path.join(workDir, `subs_${Date.now()}.ass`);
+          fs.writeFileSync(tempAssPath, assContent, 'utf8');
+
+          broadcast('job:progress', { jobId, stage: 'Burning subtitles...', percent: 30 });
+          try {
+            await burnCaptions(videoPath, tempAssPath, resolvedOutput);
+          } finally {
+            try { fs.unlinkSync(tempAssPath); } catch { /* ignore */ }
+          }
+
+          broadcast('job:progress', { jobId, stage: 'Done', percent: 100 });
+          return { success: true, outputPath: resolvedOutput };
+        },
+      });
     }
   );
 }

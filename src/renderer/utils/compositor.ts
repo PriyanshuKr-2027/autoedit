@@ -3,6 +3,7 @@ import { Overlay } from '../../shared/types/overlay';
 import { sample } from '../../shared/utils/keyframeInterpolator';
 import { useTimelineStore } from '../store/timelineStore';
 import { useMediaStore } from '../store/mediaStore';
+import { getCachedFrame, cacheFrame } from './frameCache';
 
 function getRgbaColor(hex: string, opacity: number): string {
   if (!hex) return 'transparent';
@@ -15,6 +16,24 @@ function getRgbaColor(hex: string, opacity: number): string {
   const g = parseInt(cleanHex.substring(2, 4), 16);
   const b = parseInt(cleanHex.substring(4, 6), 16);
   return `rgba(${isNaN(r) ? 0 : r}, ${isNaN(g) ? 0 : g}, ${isNaN(b) ? 0 : b}, ${opacity})`;
+}
+
+function formatFileUrl(filePath: string): string {
+  if (!filePath) return '';
+  if (filePath.startsWith('media://') || filePath.startsWith('data:') || filePath.startsWith('blob:')) {
+    return filePath;
+  }
+  if (filePath.startsWith('file://')) {
+    return filePath.replace('file://', 'media://');
+  }
+  const normalized = filePath.replace(/\\/g, '/');
+  if (/^[a-zA-Z]:/.test(normalized)) {
+    return `media:///${normalized}`;
+  }
+  if (normalized.startsWith('/')) {
+    return `media://${normalized}`;
+  }
+  return `media:///${normalized}`;
 }
 
 function parseTextShadow(shadowStr: string) {
@@ -315,7 +334,7 @@ export function getMediaElement(
 
       if (mediaType === 'image') {
         const img = new Image();
-        img.src = resolvedPath;
+        img.src = formatFileUrl(resolvedPath);
         await new Promise<void>((resolve, reject) => {
           img.onload = () => resolve();
           img.onerror = (e) => reject(e);
@@ -324,7 +343,7 @@ export function getMediaElement(
         return img;
       } else if (mediaType === 'video') {
         const video = document.createElement('video');
-        video.src = resolvedPath;
+        video.src = formatFileUrl(resolvedPath);
         video.muted = true;
         video.preload = 'auto';
         video.playsInline = true;
@@ -354,7 +373,8 @@ function renderTrackClips(
   frame: number,
   track: Track,
   fps: number,
-  isPlaying: boolean
+  isPlaying: boolean,
+  activeVideoClipId?: string | null
 ) {
   const trackBlendMode = track.blendMode || 'normal';
   const trackOpacity = track.trackOpacity !== undefined ? track.trackOpacity : 1.0;
@@ -427,37 +447,59 @@ function renderTrackClips(
     }
     // f. Render video
     else if (clip.mediaType === 'video') {
-      const video = getMediaElement(clip.mediaRef, 'video');
-      if (video && (typeof HTMLVideoElement === 'undefined' || video instanceof HTMLVideoElement)) {
-        const sourceFrame = clip.trimStartFrame + localFrame * clip.speed;
-        const targetTime = sourceFrame / fps;
-
-        // Sync playback of offscreen video
-        if (isPlaying) {
-          if (video.paused) {
-            video.play().catch(() => {});
-          }
-          if (video.playbackRate !== clip.speed) {
-            video.playbackRate = clip.speed;
-          }
-          const drift = Math.abs(video.currentTime - targetTime);
-          if (drift > 0.1) {
-            video.currentTime = targetTime;
-          }
-        } else {
-          if (!video.paused) {
-            video.pause();
-          }
-          const drift = Math.abs(video.currentTime - targetTime);
-          if (drift > 0.01) {
-            video.currentTime = targetTime;
-          }
-        }
-
-        ctx.drawImage(video, -pixelW / 2, -pixelH / 2, pixelW, pixelH);
-        ctx.filter = 'none';
+      if (activeVideoClipId && clip.id === activeVideoClipId) {
+        // Skip drawing the video frame itself since the HTML5 video element underneath handles it.
+        // But we still apply post-draw overlays.
         applyPostDrawOverlays(ctx, clip.overlays ?? [], pixelW, pixelH, canvasWidth, canvasHeight,
           useTimelineStore.getState().clips);
+      } else {
+        const video = getMediaElement(clip.mediaRef, 'video');
+        if (video && (typeof HTMLVideoElement === 'undefined' || video instanceof HTMLVideoElement)) {
+          const sourceFrame = Math.round(clip.trimStartFrame + localFrame * clip.speed);
+          const targetTime = sourceFrame / fps;
+
+          const cachedBitmap = getCachedFrame(clip.mediaRef, sourceFrame);
+          if (cachedBitmap) {
+            ctx.drawImage(cachedBitmap, -pixelW / 2, -pixelH / 2, pixelW, pixelH);
+            ctx.filter = 'none';
+            applyPostDrawOverlays(ctx, clip.overlays ?? [], pixelW, pixelH, canvasWidth, canvasHeight,
+              useTimelineStore.getState().clips);
+          } else {
+            // Sync playback of offscreen video
+            if (isPlaying) {
+              if (video.paused) {
+                video.play().catch(() => {});
+              }
+              if (video.playbackRate !== clip.speed) {
+                video.playbackRate = clip.speed;
+              }
+              const drift = Math.abs(video.currentTime - targetTime);
+              if (drift > 0.1) {
+                video.currentTime = targetTime;
+              }
+            } else {
+              if (!video.paused) {
+                video.pause();
+              }
+              const drift = Math.abs(video.currentTime - targetTime);
+              if (drift > 0.01) {
+                video.currentTime = targetTime;
+              }
+            }
+
+            try {
+              ctx.drawImage(video, -pixelW / 2, -pixelH / 2, pixelW, pixelH);
+              const drift = Math.abs(video.currentTime - targetTime);
+              if (drift < 0.05) {
+                cacheFrame(clip.mediaRef, sourceFrame, video);
+              }
+            } catch (err) {}
+
+            ctx.filter = 'none';
+            applyPostDrawOverlays(ctx, clip.overlays ?? [], pixelW, pixelH, canvasWidth, canvasHeight,
+              useTimelineStore.getState().clips);
+          }
+        }
       }
     }
     // g. Render text
@@ -777,7 +819,7 @@ export function renderFrame(
         );
         for (const childTrack of childTracks) {
           if (anySolo && !childTrack.solo) continue;
-          renderTrackClips(offscreenCtx, canvasWidth, canvasHeight, frame, childTrack, fps, isPlaying);
+          renderTrackClips(offscreenCtx, canvasWidth, canvasHeight, frame, childTrack, fps, isPlaying, activeVideoClipId);
         }
 
         // Composite offscreen group canvas onto main context applying group opacity and blend mode
@@ -793,7 +835,7 @@ export function renderFrame(
       }
     } else {
       // Standalone track
-      renderTrackClips(ctx, canvasWidth, canvasHeight, frame, track, fps, isPlaying);
+      renderTrackClips(ctx, canvasWidth, canvasHeight, frame, track, fps, isPlaying, activeVideoClipId);
     }
   }
 }

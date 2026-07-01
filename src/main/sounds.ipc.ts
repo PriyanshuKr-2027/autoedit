@@ -98,7 +98,7 @@ export function registerSoundsHandlers() {
   });
 
   ipcMain.handle('music:separateVocals', async (_e, { audioPath, outputDir }) => {
-    return exportQueue.enqueue({
+    return exportQueue.enqueueAsync({
       jobId: crypto.randomUUID(),
       type: 'export',
       payload: { audioPath },

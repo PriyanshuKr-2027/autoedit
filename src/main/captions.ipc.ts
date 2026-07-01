@@ -2,6 +2,7 @@ import { ipcMain, dialog } from 'electron';
 import path from 'node:path';
 import os from 'node:os';
 import { renderCaptions, exportAssFile, CaptionStyleName, CaptionSegment } from './services/captionRenderer.service';
+import { enqueueAsync } from './services/exportQueue.service';
 
 export function registerCaptionsHandlers(): void {
 
@@ -18,39 +19,46 @@ export function registerCaptionsHandlers(): void {
     segments: CaptionSegment[];
     style: CaptionStyleName;
   }) => {
-    try {
-      const { videoPath, segments, style } = payload;
+    const { videoPath, segments, style } = payload;
 
-      // Prompt for output path if not provided
-      let outputPath = payload.outputPath;
-      if (!outputPath) {
-        const { filePath, canceled } = await dialog.showSaveDialog({
-          title: 'Save Captioned Video',
-          defaultPath: path.join(
-            path.dirname(videoPath),
-            `${path.basename(videoPath, path.extname(videoPath))}_captioned.mp4`
-          ),
-          filters: [{ name: 'MP4 Video', extensions: ['mp4'] }],
-        });
-        if (canceled || !filePath) {
-          return { success: false, error: 'Cancelled by user' };
-        }
-        outputPath = filePath;
-      }
-
-      const result = await renderCaptions({
-        videoPath,
-        outputPath,
-        segments,
-        style,
-        workDir: path.join(os.tmpdir(), 'clipai-captions'),
+    // Dialog must run synchronously on main thread before we fire the job
+    let outputPath = payload.outputPath;
+    if (!outputPath) {
+      const { filePath, canceled } = await dialog.showSaveDialog({
+        title: 'Save Captioned Video',
+        defaultPath: path.join(
+          path.dirname(videoPath),
+          `${path.basename(videoPath, path.extname(videoPath))}_captioned.mp4`
+        ),
+        filters: [{ name: 'MP4 Video', extensions: ['mp4'] }],
       });
-
-      return { success: true, outputPath: result };
-    } catch (err: any) {
-      console.error('[captions:burn] error:', err);
-      return { success: false, error: err.message ?? String(err) };
+      if (canceled || !filePath) {
+        return { success: false, error: 'Cancelled by user' };
+      }
+      outputPath = filePath;
     }
+
+    const resolvedOutput = outputPath;
+    const jobId = `captions-burn-${Date.now()}`;
+
+    // Return jobId IMMEDIATELY — FFmpeg render runs in background queue
+    return enqueueAsync({
+      jobId,
+      type: 'export',
+      payload: { videoPath, outputPath: resolvedOutput, segments, style },
+      handler: async (_job, broadcast) => {
+        broadcast('job:progress', { jobId, stage: 'Burning captions...', percent: 10 });
+        const result = await renderCaptions({
+          videoPath,
+          outputPath: resolvedOutput,
+          segments,
+          style,
+          workDir: path.join(os.tmpdir(), 'clipai-captions'),
+        });
+        broadcast('job:progress', { jobId, stage: 'Done', percent: 100 });
+        return { success: true, outputPath: result };
+      },
+    });
   });
 
   /**

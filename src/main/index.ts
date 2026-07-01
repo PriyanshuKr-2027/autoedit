@@ -3,18 +3,25 @@ import * as path from 'path';
 import { pathToFileURL } from 'url';
 import * as dotenv from 'dotenv';
 
+// Disable autoplay restrictions
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+
 // Load environment variables from .env and .env.local (if exists)
 dotenv.config({ path: path.join(process.cwd(), '.env') });
 dotenv.config({ path: path.join(process.cwd(), '.env.local') });
 
 import { registerIpcHandlers } from './ipc';
+import { startPythonServer, stopPythonServer } from './services/pythonBridge.service';
+import { prewarmBundle } from './services/remotionBundleCache.service';
 import { startMcpServer } from './services/mcpServer.service';
 import { setMainWindow } from './services/exportQueue.service';
+import { setMainWindow as setTimelineMainWindow } from './timelineExecutor.service';
 import { ensureDirectories } from './services/appEnv.service';
 import { initializeMediaIndex, isModelDownloaded, broadcastDownloadRequired } from './mediaIndex.service';
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'clipai-fonts', privileges: { bypassCSP: true, secure: true, corsEnabled: true, supportFetchAPI: true } }
+  { scheme: 'clipai-fonts', privileges: { bypassCSP: true, secure: true, corsEnabled: true, supportFetchAPI: true } },
+  { scheme: 'media', privileges: { bypassCSP: true, secure: true, corsEnabled: true, supportFetchAPI: true, stream: true } }
 ]);
 
 const isDev = process.env.NODE_ENV === 'development' || !app.isPackaged;
@@ -31,6 +38,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      webSecurity: false,
     },
   });
 
@@ -64,6 +72,20 @@ app.whenReady().then(async () => {
     return net.fetch(pathToFileURL(safePath).toString());
   });
 
+  // Register protocol handler for local media files (hardware-accelerated preview)
+  protocol.handle('media', (request) => {
+    const url = new URL(request.url);
+    const filePath = decodeURIComponent(url.pathname);
+    let cleanPath = filePath;
+    if (process.platform === 'win32') {
+      if (cleanPath.startsWith('/')) {
+        cleanPath = cleanPath.slice(1);
+      }
+    }
+    const safePath = path.normalize(cleanPath);
+    return net.fetch(pathToFileURL(safePath).toString());
+  });
+
   initializeMediaIndex();
   registerIpcHandlers();
   
@@ -85,6 +107,20 @@ app.whenReady().then(async () => {
 
   createWindow();
   setMainWindow(mainWindow!);
+  setTimelineMainWindow(mainWindow!);
+
+  // Start Python server in background
+  startPythonServer().then(() => {
+    mainWindow?.webContents.send('python:ready');
+  }).catch((err: any) => {
+    console.error('Python server failed to start:', err);
+    mainWindow?.webContents.send('python:error', { error: err.message });
+  });
+
+  // Prewarm Remotion bundle in background
+  prewarmBundle().catch((err: any) => {
+    console.error('[Remotion] Prewarm failed:', err);
+  });
 
   // On first launch check if model is downloaded, if not broadcast downloadRequired after a brief delay
   setTimeout(() => {
@@ -105,4 +141,8 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit();
   }
+});
+
+app.on('will-quit', () => {
+  stopPythonServer();
 });

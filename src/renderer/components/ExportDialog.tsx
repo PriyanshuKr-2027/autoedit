@@ -121,6 +121,7 @@ export default function ExportDialog() {
   const [customEnd, setCustomEnd]     = useState<number>(300);
 
   const subtitleTracks = useSubtitleStore((s) => s.tracks);
+  const activeTrackId = useSubtitleStore((s) => s.activeTrackId);
   const captionsExist = Object.values(subtitleTracks).some((t) => t.segments && t.segments.length > 0);
 
   const [bakeMotionGraphics, setBakeMotionGraphics] = useState(true);
@@ -205,7 +206,20 @@ export default function ExportDialog() {
     setStatus('exporting'); setProgress(0); setStage('Initialising…'); setErrorMsg('');
 
     try {
-      await window.api.exportStart({ timeline, manifest: buildManifest(), projectDir, outputPath, settings, transitions });
+      const activeTrack = activeTrackId ? subtitleTracks[activeTrackId] : Object.values(subtitleTracks)[0];
+      const subtitleSegments = activeTrack?.segments || [];
+      const subtitleStyleName = activeTrack?.style?.presetName || 'TikTokBold';
+
+      await window.api.exportStart({ 
+        timeline, 
+        manifest: buildManifest(), 
+        projectDir, 
+        outputPath, 
+        settings, 
+        transitions,
+        subtitleSegments,
+        subtitleStyleName
+      });
       setStatus('done'); setProgress(100); setStage('Export complete!');
     } catch (err: any) {
       const msg: string = err?.message ?? '';
@@ -216,7 +230,7 @@ export default function ExportDialog() {
         toast.error('Export failed: ' + msg);
       }
     }
-  }, [outputPath, projectDir, format, resolution, exportFps, preset, range, timeline, buildManifest, customStart, customEnd, inPoint, outPoint, bakeMotionGraphics, burnCaptions, includeMotionBlur]);
+  }, [outputPath, projectDir, format, resolution, exportFps, preset, range, timeline, buildManifest, customStart, customEnd, inPoint, outPoint, bakeMotionGraphics, burnCaptions, includeMotionBlur, activeTrackId, subtitleTracks]);
 
   const handleCancel = useCallback(async () => {
     try {

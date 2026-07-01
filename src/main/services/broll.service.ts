@@ -1,7 +1,7 @@
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import { appEnv } from './appEnv.service'
-import { runPython } from './pythonBridge.service'
+import { callPython } from './pythonBridge.service'
 import { getCached, setCached } from './apiCache.service'
 
 // ─── Types ─────────────────────────────────────────────────────────────────
@@ -212,11 +212,10 @@ export async function matchLocalFootage(
 
   await Promise.allSettled(videoAssets.map(async ([assetId, asset]) => {
     try {
-      const score = await runPython({
-        script: 'clip_score.py',
-        args: [asset.absolutePath, ...keywords],
-        timeoutMs: 15000,
-      }) as { score: number; best_timestamp: number }
+      const score = await callPython<{ score: number; best_timestamp: number }>('/clip-score-video', {
+        videoPath: asset.absolutePath,
+        keywords
+      }, 15000)
 
       if (score.score > 0.25) {
         results.push({

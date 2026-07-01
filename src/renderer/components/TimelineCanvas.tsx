@@ -1427,9 +1427,12 @@ export default function TimelineCanvas() {
                           try {
                             const resolved = await (window as any).api.resolveMediaPath(c.mediaRef);
                             if (!resolved) return;
-                            const result = await (window as any).api.effectsFaceZoom({ inputPath: resolved });
-                            if (result?.outputPath) {
-                              await (window as any).api.importMedia([result.outputPath]);
+                            const res = await (window as any).api.effectsFaceZoom({ inputPath: resolved });
+                            if (res?.jobId) {
+                              const result = await (window as any).api.awaitJob(res.jobId);
+                              if (result?.outputPath) {
+                                await (window as any).api.importMedia([result.outputPath]);
+                              }
                             }
                           } catch (e) { console.error('Face zoom failed', e); }
                         }}
@@ -1444,9 +1447,12 @@ export default function TimelineCanvas() {
                           try {
                             const resolved = await (window as any).api.resolveMediaPath(c.mediaRef);
                             if (!resolved) return;
-                            const result = await (window as any).api.effectsRemoveSilence({ inputPath: resolved });
-                            if (result?.outputPath) {
-                              await (window as any).api.importMedia([result.outputPath]);
+                            const res = await (window as any).api.effectsRemoveSilence({ inputPath: resolved });
+                            if (res?.jobId) {
+                              const result = await (window as any).api.awaitJob(res.jobId);
+                              if (result?.outputPath) {
+                                await (window as any).api.importMedia([result.outputPath]);
+                              }
                             }
                           } catch (e) { console.error('Remove silence failed', e); }
                         }}
@@ -1461,9 +1467,12 @@ export default function TimelineCanvas() {
                           try {
                             const resolved = await (window as any).api.resolveMediaPath(c.mediaRef);
                             if (!resolved) return;
-                            const result = await (window as any).api.effectsDenoise({ inputPath: resolved });
-                            if (result?.outputPath) {
-                              await (window as any).api.importMedia([result.outputPath]);
+                            const res = await (window as any).api.effectsDenoise({ inputPath: resolved });
+                            if (res?.jobId) {
+                              const result = await (window as any).api.awaitJob(res.jobId);
+                              if (result?.outputPath) {
+                                await (window as any).api.importMedia([result.outputPath]);
+                              }
                             }
                           } catch (e) { console.error('Denoise failed', e); }
                         }}
@@ -1479,9 +1488,12 @@ export default function TimelineCanvas() {
                           try {
                             const resolved = await (window as any).api.resolveMediaPath(c.mediaRef);
                             if (!resolved) return;
-                            const result = await (window as any).api.effectsSmartReframe({ inputPath: resolved, targetAspect: '9:16' });
-                            if (result?.outputPath) {
-                              await (window as any).api.importMedia([result.outputPath]);
+                            const res = await (window as any).api.effectsSmartReframe({ inputPath: resolved, targetAspect: '9:16' });
+                            if (res?.jobId) {
+                              const result = await (window as any).api.awaitJob(res.jobId);
+                              if (result?.outputPath) {
+                                await (window as any).api.importMedia([result.outputPath]);
+                              }
                             }
                           } catch (e) { console.error('Reframe failed', e); }
                         }}
@@ -1496,9 +1508,12 @@ export default function TimelineCanvas() {
                           try {
                             const resolved = await (window as any).api.resolveMediaPath(c.mediaRef);
                             if (!resolved) return;
-                            const result = await (window as any).api.effectsSmartReframe({ inputPath: resolved, targetAspect: '1:1' });
-                            if (result?.outputPath) {
-                              await (window as any).api.importMedia([result.outputPath]);
+                            const res = await (window as any).api.effectsSmartReframe({ inputPath: resolved, targetAspect: '1:1' });
+                            if (res?.jobId) {
+                              const result = await (window as any).api.awaitJob(res.jobId);
+                              if (result?.outputPath) {
+                                await (window as any).api.importMedia([result.outputPath]);
+                              }
                             }
                           } catch (e) { console.error('Reframe failed', e); }
                         }}

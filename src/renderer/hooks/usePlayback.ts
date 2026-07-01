@@ -6,6 +6,24 @@ import { sampleKeyframeTrack } from '../../shared/utils/timeline';
 import { sample } from '../../shared/utils/keyframeInterpolator';
 import { toast } from 'sonner';
 
+function formatFileUrl(filePath: string): string {
+  if (!filePath) return '';
+  if (filePath.startsWith('media://') || filePath.startsWith('data:') || filePath.startsWith('blob:')) {
+    return filePath;
+  }
+  if (filePath.startsWith('file://')) {
+    return filePath.replace('file://', 'media://');
+  }
+  const normalized = filePath.replace(/\\/g, '/');
+  if (/^[a-zA-Z]:/.test(normalized)) {
+    return `media:///${normalized}`;
+  }
+  if (normalized.startsWith('/')) {
+    return `media://${normalized}`;
+  }
+  return `media:///${normalized}`;
+}
+
 export function usePlayback() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const engineRef = useRef<PlaybackEngine>(new PlaybackEngine());
@@ -44,7 +62,7 @@ export function usePlayback() {
       video.style.width = `${sampledScale.w * 100}%`;
       video.style.height = `${sampledScale.h * 100}%`;
       video.style.transform = `rotate(${sampledRot}deg)`;
-      video.style.opacity = '0';
+      video.style.opacity = String(sampledOpacity);
 
       // Also update volume
       const masterVolume = state.volume; // 0-100
@@ -82,13 +100,21 @@ export function usePlayback() {
             resolvedPath = found ? found.path : activeClip.mediaRef;
           }
 
-          video.src = resolvedPath;
+          video.src = formatFileUrl(resolvedPath);
 
           const handleLoadedMetadata = () => {
-            const currentFrame = useTimelineStore.getState().playheadFrame;
+            const currentState = useTimelineStore.getState();
+            const currentFrame = currentState.playheadFrame;
             const localFrame = currentFrame - activeClip.startFrame;
             const sourceFrame = activeClip.trimStartFrame + localFrame * activeClip.speed;
-            video.currentTime = sourceFrame / state.fps;
+            video.currentTime = sourceFrame / currentState.fps;
+            
+            // If the timeline is currently playing, start playback of the new source
+            if (currentState.isPlaying) {
+              video.play().catch((err) => {
+                console.warn('PlaybackEngine: play failed on clip transition:', err);
+              });
+            }
             video.removeEventListener('loadedmetadata', handleLoadedMetadata);
           };
           video.addEventListener('loadedmetadata', handleLoadedMetadata);

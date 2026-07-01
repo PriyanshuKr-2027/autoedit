@@ -3,6 +3,24 @@ import { useMediaStore } from '../store/mediaStore';
 import { Timeline, Clip } from '../../shared/types/timeline';
 import { endFrame } from '../../shared/utils/timeline';
 
+function formatFileUrl(filePath: string): string {
+  if (!filePath) return '';
+  if (filePath.startsWith('media://') || filePath.startsWith('data:') || filePath.startsWith('blob:')) {
+    return filePath;
+  }
+  if (filePath.startsWith('file://')) {
+    return filePath.replace('file://', 'media://');
+  }
+  const normalized = filePath.replace(/\\/g, '/');
+  if (/^[a-zA-Z]:/.test(normalized)) {
+    return `media:///${normalized}`;
+  }
+  if (normalized.startsWith('/')) {
+    return `media://${normalized}`;
+  }
+  return `media:///${normalized}`;
+}
+
 export class PlaybackEngine {
   private videoElement: HTMLVideoElement | null = null;
   private rafId: number | null = null;
@@ -49,7 +67,7 @@ export class PlaybackEngine {
            const found = assets.find((a) => a.id === clip.mediaRef);
            resolvedPath = found ? found.path : clip.mediaRef;
         }
-        player.src = resolvedPath;
+        player.src = formatFileUrl(resolvedPath);
       }
 
       const localFrame = frame - clip.startFrame;
@@ -129,13 +147,30 @@ export class PlaybackEngine {
       const fps = state.fps;
       const timeline = state.timeline;
       
-      // Calculate elapsed time
-      const deltaSeconds = (now - this.lastTime) / 1000;
-      this.lastTime = now;
+      // Determine the next playhead frame
+      let nextFrame = state.playheadFrame;
+      const currentClip = this.videoElement ? this.getActiveClip(state.playheadFrame, timeline) : null;
+      
+      // We only drive playhead from the video element if it's active, ready, not seeking, and playing
+      const isVideoActiveAndPlaying = 
+        this.videoElement && 
+        currentClip && 
+        !this.videoElement.paused && 
+        !this.videoElement.seeking &&
+        this.videoElement.readyState >= 1;
 
-      // Convert to frames and advance playhead
-      const deltaFrames = deltaSeconds * fps;
-      const nextFrame = state.playheadFrame + deltaFrames;
+      if (isVideoActiveAndPlaying) {
+        const sourceTime = this.videoElement!.currentTime;
+        const sourceFrame = sourceTime * fps;
+        // Solve for timeline frame: sourceFrame = clip.trimStartFrame + (nextFrame - clip.startFrame) * clip.speed
+        nextFrame = currentClip.startFrame + (sourceFrame - currentClip.trimStartFrame) / currentClip.speed;
+      } else {
+        // Fall back to elapsed time delta when no video clip is playing
+        const deltaSeconds = (now - this.lastTime) / 1000;
+        const deltaFrames = deltaSeconds * fps;
+        nextFrame = state.playheadFrame + deltaFrames;
+      }
+      this.lastTime = now;
 
       // Stop if reached the end of the timeline
       const maxFrames = this.getTotalTimelineFrames(timeline);
@@ -149,30 +184,17 @@ export class PlaybackEngine {
       state.setPlayheadFrame(nextFrame);
       this.syncAudioPlayers(nextFrame, fps, true);
 
-      // Seek/sync the video element
+      // Keep video state consistent (pause if no active clip)
       if (this.videoElement) {
-        const currentClip = this.getActiveClip(nextFrame, timeline);
-        if (currentClip) {
-          const localFrame = nextFrame - currentClip.startFrame;
-          const sourceFrame = currentClip.trimStartFrame + localFrame * currentClip.speed;
-          const targetTime = sourceFrame / fps;
-
+        if (!currentClip) {
+          if (!this.videoElement.paused) {
+            this.videoElement.pause();
+          }
+        } else {
           // Adjust playback rate if speed changed
           if (this.videoElement.playbackRate !== currentClip.speed) {
             this.videoElement.playbackRate = currentClip.speed;
           }
-
-          // If the video element has drifted significantly or is paused, seek it
-          const drift = Math.abs(this.videoElement.currentTime - targetTime);
-          if (drift > 0.05 || this.videoElement.paused) {
-            this.videoElement.currentTime = targetTime;
-          }
-        } else {
-          // No active video clip
-          if (!this.videoElement.paused) {
-            this.videoElement.pause();
-          }
-          this.videoElement.currentTime = 0;
         }
       }
 
@@ -206,7 +228,7 @@ export class PlaybackEngine {
       if (anySolo && !track.solo) continue;
 
       for (const clip of track.clips) {
-        if (clip.mediaType === 'video' || clip.mediaType === 'image') {
+        if (clip.mediaType === 'video') {
           const clipEnd = endFrame(clip);
           if (frame >= clip.startFrame && frame < clipEnd) {
             return clip;
@@ -220,12 +242,17 @@ export class PlaybackEngine {
   getActiveAudioClips(frame: number, timeline: Timeline): Clip[] {
     const activeClips: Clip[] = [];
     const anySolo = timeline.tracks.some((t) => (t.type === 'audio' || t.type === 'video') && t.solo);
+    
+    // Get the bottommost active video clip (rendered by the main video element)
+    const mainVideoClip = this.getActiveClip(frame, timeline);
+    const mainVideoClipId = mainVideoClip ? mainVideoClip.id : null;
+
     for (const track of timeline.tracks) {
       if ((track.type !== 'audio' && track.type !== 'video') || track.muted) continue;
       if (anySolo && !track.solo) continue;
 
       for (const clip of track.clips) {
-        if (clip.mediaType === 'audio' || clip.mediaType === 'video') {
+        if (clip.mediaType === 'audio' || (clip.mediaType === 'video' && clip.id !== mainVideoClipId)) {
           const clipEnd = endFrame(clip);
           if (frame >= clip.startFrame && frame < clipEnd) {
             activeClips.push(clip);

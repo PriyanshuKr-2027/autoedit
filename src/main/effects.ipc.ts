@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron';
 import * as path from 'path';
 import * as os from 'os';
-import { enqueue } from './services/exportQueue.service';
+import { enqueueAsync } from './services/exportQueue.service';
 import {
   addZoom,
   addFaceZoom,
@@ -36,7 +36,7 @@ export function registerEffectsHandlers() {
   }) => {
     const jobId = makeJobId('zoom');
     const outputPath = params.outputPath ?? makeTempOutputPath('zoom');
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'export',
       payload: params,
@@ -64,7 +64,7 @@ export function registerEffectsHandlers() {
   }) => {
     const jobId = makeJobId('faceZoom');
     const outputPath = params.outputPath ?? makeTempOutputPath('facezoom');
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'autoedit',
       payload: params,
@@ -89,7 +89,7 @@ export function registerEffectsHandlers() {
   }) => {
     const jobId = makeJobId('reframe');
     const outputPath = params.outputPath ?? makeTempOutputPath('reframe');
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'autoedit',
       payload: params,
@@ -110,7 +110,7 @@ export function registerEffectsHandlers() {
   }) => {
     const jobId = makeJobId('denoise');
     const outputPath = params.outputPath ?? makeTempOutputPath('denoise');
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'denoise',
       payload: params,
@@ -132,7 +132,7 @@ export function registerEffectsHandlers() {
   }) => {
     const jobId = makeJobId('removeSilence');
     const outputPath = params.outputPath ?? makeTempOutputPath('nosilence');
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'autoedit',
       payload: params,
@@ -156,7 +156,7 @@ export function registerEffectsHandlers() {
   }) => {
     const jobId = makeJobId('speedRamp');
     const outputPath = params.outputPath ?? makeTempOutputPath('speedramp');
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'autoedit',
       payload: params,
@@ -177,7 +177,7 @@ export function registerEffectsHandlers() {
   }) => {
     const jobId = makeJobId('changeTone');
     const outputPath = params.outputPath ?? makeTempOutputPath('tone');
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'autoedit',
       payload: params,

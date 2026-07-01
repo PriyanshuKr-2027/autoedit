@@ -1,12 +1,12 @@
 import { ipcMain, BrowserWindow } from 'electron';
-import { enqueue } from './services/exportQueue.service';
+import { enqueueAsync } from './services/exportQueue.service';
 import { generateAsset, GenerateAssetParams } from './services/assetGenerator.service';
 
 export function registerGenerateHandlers() {
   ipcMain.handle('generate:asset', async (event, params: GenerateAssetParams) => {
     const jobId = `generate-${Math.random().toString(36).substring(2, 9)}`;
 
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'broll',
       payload: params,
@@ -22,7 +22,7 @@ export function registerGenerateHandlers() {
   ipcMain.handle('generate:brollVideo', async (event, params: Omit<GenerateAssetParams, 'type'>) => {
     const jobId = `generate-broll-${Math.random().toString(36).substring(2, 9)}`;
 
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'broll',
       payload: params,

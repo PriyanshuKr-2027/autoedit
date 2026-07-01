@@ -3,6 +3,8 @@ import { Timeline, Track, Clip, Transform, Crop, TextStyle, KeyframeTrack } from
 import { Overlay } from '../../shared/types/overlay';
 import { sample } from '../../shared/utils/keyframeInterpolator';
 import { useTransitionStore } from './transitionStore';
+import { totalFrames as calculateTotalFrames } from '../../shared/utils/timeline';
+
 export interface TimelineState {
   // Original states
   previewSrc: string | null;
@@ -131,7 +133,7 @@ export interface TimelineState {
   generateThumbnailsForClip: (clipId: string, filePath: string, frameNumbers: number[]) => Promise<void>;
 
   // Project load — replaces entire timeline state
-  setTimeline: (timeline: Timeline) => void;
+  setTimeline: (timeline: Timeline, preserveState?: boolean) => void;
   updateTimelineFps: (fps: number) => void;
 }
 
@@ -181,7 +183,54 @@ const EMPTY_TIMELINE: Timeline = {
   tracks: [],
 };
 
-export const useTimelineStore = create<TimelineState>((set, get) => ({
+export let _suppressPush = false;
+export function setSuppressPush(val: boolean) {
+  _suppressPush = val;
+}
+
+function pushToMain(get: () => TimelineState) {
+  const { timeline } = get();
+  let transitions: any[] = [];
+  try {
+    const transitionStoreState = (window as any).__transitionStoreState;
+    if (transitionStoreState && Array.isArray(transitionStoreState.transitions)) {
+      transitions = transitionStoreState.transitions;
+    }
+  } catch (err) {
+    console.error('Failed to get transitions for pushToMain:', err);
+  }
+
+  if (window.api && typeof window.api.timelinePushUpdate === 'function') {
+    window.api.timelinePushUpdate(timeline, transitions)
+      .catch((err: any) => console.error('Timeline sync failed:', err));
+  }
+}
+
+export const useTimelineStore = create<TimelineState>((rawSet, get, api) => {
+  const set: typeof rawSet = (partial, replace) => {
+    const prevTimeline = get().timeline;
+
+    rawSet((state) => {
+      const nextState = typeof partial === 'function' ? (partial as Function)(state) : partial;
+      if (nextState && nextState.timeline) {
+        const maxFrames = Math.max(1800, calculateTotalFrames(nextState.timeline));
+        return {
+          ...nextState,
+          totalFrames: maxFrames,
+        };
+      }
+      return nextState;
+    }, replace);
+
+    const nextTimeline = get().timeline;
+    if (prevTimeline !== nextTimeline && !_suppressPush) {
+      pushToMain(get);
+    }
+  };
+
+  api.setState = set;
+
+  return {
   previewSrc: null,
   isPlaying: false,
   currentFrame: 0,
@@ -1405,6 +1454,9 @@ export const useTimelineStore = create<TimelineState>((set, get) => ({
 
   // Undo/Redo stack
   pushUndo: () => {
+    if (window.api && typeof (window.api as any).timelinePushUndoSnapshot === 'function') {
+      (window.api as any).timelinePushUndoSnapshot().catch((err: any) => console.error('Failed to push undo snapshot to main:', err));
+    }
     set((state) => {
       const snapshot = JSON.parse(JSON.stringify(state.timeline));
       return {
@@ -1416,33 +1468,41 @@ export const useTimelineStore = create<TimelineState>((set, get) => ({
   pushUndoSnapshot: () => get().pushUndo(),
 
   undo: () => {
-    set((state) => {
-      if (state.undoStack.length === 0) return {};
-      const currentSnapshot = JSON.parse(JSON.stringify(state.timeline));
-      const previousTimeline = state.undoStack[state.undoStack.length - 1];
-      const newUndoStack = state.undoStack.slice(0, -1);
-      return {
-        timeline: previousTimeline,
-        clips: previousTimeline.tracks.flatMap((t) => t.clips),
-        undoStack: newUndoStack,
-        redoStack: [...state.redoStack, currentSnapshot],
-      };
-    });
+    if (window.api && typeof (window.api as any).timelineUndo === 'function') {
+      (window.api as any).timelineUndo().catch((err: any) => console.error('Undo failed:', err));
+    } else {
+      set((state) => {
+        if (state.undoStack.length === 0) return {};
+        const currentSnapshot = JSON.parse(JSON.stringify(state.timeline));
+        const previousTimeline = state.undoStack[state.undoStack.length - 1];
+        const newUndoStack = state.undoStack.slice(0, -1);
+        return {
+          timeline: previousTimeline,
+          clips: previousTimeline.tracks.flatMap((t) => t.clips),
+          undoStack: newUndoStack,
+          redoStack: [...state.redoStack, currentSnapshot],
+        };
+      });
+    }
   },
 
   redo: () => {
-    set((state) => {
-      if (state.redoStack.length === 0) return {};
-      const currentSnapshot = JSON.parse(JSON.stringify(state.timeline));
-      const nextTimeline = state.redoStack[state.redoStack.length - 1];
-      const newRedoStack = state.redoStack.slice(0, -1);
-      return {
-        timeline: nextTimeline,
-        clips: nextTimeline.tracks.flatMap((t) => t.clips),
-        undoStack: [...state.undoStack, currentSnapshot],
-        redoStack: newRedoStack,
-      };
-    });
+    if (window.api && typeof (window.api as any).timelineRedo === 'function') {
+      (window.api as any).timelineRedo().catch((err: any) => console.error('Redo failed:', err));
+    } else {
+      set((state) => {
+        if (state.redoStack.length === 0) return {};
+        const currentSnapshot = JSON.parse(JSON.stringify(state.timeline));
+        const nextTimeline = state.redoStack[state.redoStack.length - 1];
+        const newRedoStack = state.redoStack.slice(0, -1);
+        return {
+          timeline: nextTimeline,
+          clips: nextTimeline.tracks.flatMap((t) => t.clips),
+          undoStack: [...state.undoStack, currentSnapshot],
+          redoStack: newRedoStack,
+        };
+      });
+    }
   },
 
   // Ripple operations
@@ -2126,18 +2186,28 @@ export const useTimelineStore = create<TimelineState>((set, get) => ({
   },
 
   // Project load — replaces entire timeline and resets editing state
-  setTimeline: (timeline) =>
-    set({
-      timeline,
-      clips: timeline.tracks.flatMap((t) => t.clips),
-      fps: timeline.fps,
-      selectedClipId: null,
-      selectedClipIds: [],
-      undoStack: [],
-      redoStack: [],
-      playheadFrame: 0,
-      currentFrame: 0,
-      isPlaying: false,
+  setTimeline: (timeline, preserveState = false) =>
+    set((state) => {
+      const clips = timeline.tracks.flatMap((t) => t.clips);
+      if (preserveState) {
+        return {
+          timeline,
+          clips,
+          fps: timeline.fps,
+        };
+      }
+      return {
+        timeline,
+        clips,
+        fps: timeline.fps,
+        selectedClipId: null,
+        selectedClipIds: [],
+        undoStack: [],
+        redoStack: [],
+        playheadFrame: 0,
+        currentFrame: 0,
+        isPlaying: false,
+      };
     }),
   updateTimelineFps: (fps) =>
     set((state) => {
@@ -2147,23 +2217,6 @@ export const useTimelineStore = create<TimelineState>((set, get) => ({
         fps,
       };
     }),
-}));
-
-// Subscribe to timeline changes to sync to the main process
-useTimelineStore.subscribe((state, prevState) => {
-  if (state.timeline !== prevState.timeline) {
-    if (window.api && typeof window.api.syncTimeline === 'function') {
-      window.api.syncTimeline(state.timeline);
-    }
-  }
+  };
 });
 
-// Listen for timeline updates broadcasted from the main process
-if (window.api && typeof window.api.onTimelineUpdated === 'function') {
-  window.api.onTimelineUpdated((updatedTimeline) => {
-    const current = useTimelineStore.getState().timeline;
-    if (JSON.stringify(current) !== JSON.stringify(updatedTimeline)) {
-      useTimelineStore.getState().setTimeline(updatedTimeline);
-    }
-  });
-}

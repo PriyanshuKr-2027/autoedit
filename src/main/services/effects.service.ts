@@ -2,7 +2,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import ffmpeg from 'fluent-ffmpeg';
 import { probeVideo, getAtempoFilter, extractThumbnails } from './ffmpeg.service';
-import { runPython } from './pythonBridge.service';
+import { callPython } from './pythonBridge.service';
 import { appEnv } from './appEnv.service';
 
 export interface FaceDetection {
@@ -178,11 +178,10 @@ export async function addFaceZoom(
   const fps = info.fps || 30;
 
   // 1. Run YOLO/Haar face detection Python script
-  const detections = (await runPython({
-    script: 'yolo_detect.py',
-    args: [inputPath],
-    timeoutMs: 120000,
-  })) as FaceDetection[];
+  const detections = (await callPython<FaceDetection[]>('/yolo-detect', {
+    videoPath: inputPath,
+    sampleRate: 30
+  }, 120000));
 
   if (!detections || detections.length === 0) {
     // No face detected, fallback to standard zoom at center
@@ -277,11 +276,11 @@ export async function addSmartReframe(
   outputPath: string,
   targetAspect: '9:16' | '1:1' | '4:3'
 ): Promise<void> {
-  await runPython({
-    script: 'smart_reframe.py',
-    args: [inputPath, outputPath, targetAspect],
-    timeoutMs: 180000,
-  });
+  await callPython('/smart-reframe', {
+    videoPath: inputPath,
+    outputPath,
+    targetAspect
+  }, 180000);
 }
 
 /**
@@ -313,11 +312,11 @@ export async function denoiseAudio(
     
     // Attempt DeepFilterNet noise removal
     try {
-      await runPython({
-        script: 'deepfilter_denoise.py',
-        args: [tempWav, cleanWav, String(strength)],
-        timeoutMs: 180000,
-      });
+      await callPython('/denoise', {
+        audioPath: tempWav,
+        outputPath: cleanWav,
+        strength
+      }, 180000);
     } catch (err) {
       console.warn('DeepFilterNet failed, falling back to RNNoise:', err);
       // Fast fallback using RNNoise model path
@@ -352,11 +351,12 @@ export async function removeSilence(
   outputPath: string,
   opts: { silenceThresholdDb: number; minSilenceDuration: number }
 ): Promise<void> {
-  await runPython({
-    script: 'remove_silence.py',
-    args: [inputPath, outputPath, String(opts.silenceThresholdDb), String(opts.minSilenceDuration)],
-    timeoutMs: 180000,
-  });
+  await callPython('/remove-silence', {
+    videoPath: inputPath,
+    outputPath,
+    thresholdDb: opts.silenceThresholdDb,
+    minDuration: opts.minSilenceDuration
+  }, 180000);
 }
 
 /**
@@ -438,9 +438,9 @@ export async function speedRamp(
  * Shifts audio pitch/tone using sample rate resampling.
  */
 export async function changeTone(inputPath: string, outputPath: string, toneName: string): Promise<void> {
-  await runPython({
-    script: 'change_tone.py',
-    args: [inputPath, outputPath, toneName],
-    timeoutMs: 120000,
-  });
+  await callPython('/change-tone', {
+    audioPath: inputPath,
+    outputPath,
+    toneName
+  }, 120000);
 }

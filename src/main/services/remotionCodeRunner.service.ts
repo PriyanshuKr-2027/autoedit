@@ -6,6 +6,7 @@ import { appEnv } from './appEnv.service';
 import { getTimeline, addClip, addTrack, getMediaManifest, getProjectDir } from '../timelineExecutor.service';
 import { Clip } from '../../shared/types/timeline';
 import { probeVideo } from './ffmpeg.service';
+import { getBundleUrl } from './remotionBundleCache.service';
 
 export interface RenderRemotionArgs {
   componentCode: string;
@@ -107,7 +108,14 @@ registerComposition({
   const outputPath = path.join(tempDir, `render_${Date.now()}.webm`);
 
   try {
-    const bundleLocation = await bundle(entryPath, () => {});
+    const bundleLocation = await getBundleUrl(
+      entryPath,
+      entryCode,
+      args.width || 1920,
+      args.height || 1080,
+      args.fps || 30,
+      args.durationFrames
+    );
     const composition = await selectComposition({
       serveUrl: bundleLocation,
       id: 'dynamic-comp',

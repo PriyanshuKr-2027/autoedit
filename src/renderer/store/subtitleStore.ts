@@ -521,30 +521,51 @@ export const useSubtitleStore = create<SubtitleState>((set, get) => ({
     }
 
     try {
-      const track = await (window.api as any).subtitlesSync({ clipPath, language });
+      const res = await (window.api as any).subtitlesSync({ clipPath, language });
+      const jobId = res?.jobId;
+      if (!jobId) {
+        throw new Error('Failed to start Whisper transcription job');
+      }
       
-      // Check if sync was cancelled
-      if (!get().isSyncing) {
+      const cleanProgress = (window.api as any).onJobProgress?.((data: any) => {
+        if (data.jobId === jobId) {
+          set({
+            transcribeProgress: data.percent ?? data.pct ?? 0,
+            transcribeStage: data.stage ?? 'Processing...',
+          });
+        }
+      });
+
+      try {
+        const track = await (window.api as any).awaitJob(jobId);
+        if (cleanProgress) cleanProgress();
+
+        // Check if sync was cancelled
+        if (!get().isSyncing) {
+          clearInterval(syncInterval);
+          syncInterval = null;
+          return;
+        }
+
+        track.linkedClipId = clipId; // Link it
+        
+        // Override default style to be tiktok-bold or similar popular preset initially
+        track.defaultStyle = { ...STYLE_PRESETS['tiktok-bold'] };
+
         clearInterval(syncInterval);
         syncInterval = null;
-        return;
+
+        set((state) => ({
+          tracks: { ...state.tracks, [track.id]: track },
+          activeTrackId: track.id,
+          isSyncing: false,
+          transcribeProgress: 100,
+          transcribeStage: 'Done',
+        }));
+      } catch (innerErr) {
+        if (cleanProgress) cleanProgress();
+        throw innerErr;
       }
-
-      track.linkedClipId = clipId; // Link it
-      
-      // Override default style to be tiktok-bold or similar popular preset initially
-      track.defaultStyle = { ...STYLE_PRESETS['tiktok-bold'] };
-
-      clearInterval(syncInterval);
-      syncInterval = null;
-
-      set((state) => ({
-        tracks: { ...state.tracks, [track.id]: track },
-        activeTrackId: track.id,
-        isSyncing: false,
-        transcribeProgress: 100,
-        transcribeStage: 'Done',
-      }));
     } catch (err) {
       clearInterval(syncInterval);
       syncInterval = null;
@@ -586,12 +607,13 @@ export const useSubtitleStore = create<SubtitleState>((set, get) => ({
     }
 
     try {
-      const result = await (window.api as any).subtitlesBake({
+      const res = await (window.api as any).subtitlesBake({
         videoPath,
         outputPath,
         segments: track.segments,
         style: track.defaultStyle,
       });
+      const result = await (window.api as any).awaitJob(res.jobId);
       return result;
     } catch (err: any) {
       console.error('Failed to bake subtitles:', err);

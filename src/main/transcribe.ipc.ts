@@ -6,9 +6,8 @@ import * as ffmpegService from './services/ffmpeg.service';
 import * as transcriptionService from './services/transcription.service';
 import * as mediaIndex from './mediaIndex.service';
 import { getMediaManifest } from './timelineExecutor.service';
-import { enqueue } from './services/exportQueue.service';
+import { enqueueAsync } from './services/exportQueue.service';
 
-const exportQueue = { enqueue };
 
 function assetIdFromPath(filePath: string): string {
   const manifest = getMediaManifest();
@@ -33,7 +32,8 @@ export function registerTranscribeHandlers() {
     const win = BrowserWindow.fromWebContents(event.sender)!;
     const jobId = crypto.randomUUID();
     
-    return exportQueue.enqueue({
+    // Return jobId IMMEDIATELY — Whisper runs in the background queue
+    return enqueueAsync({
       jobId,
       type: 'transcribe',
       payload: { filePath, language },
@@ -46,7 +46,6 @@ export function registerTranscribeHandlers() {
         const result = await transcriptionService.transcribe(tempAudio, language);
         
         broadcast('job:progress', { jobId, stage: 'Indexing...', percent: 90 });
-        // Store transcript in mediaIndex for search
         const indexSegments = result.segments.map(seg => ({
           text: seg.text,
           startSec: seg.start,

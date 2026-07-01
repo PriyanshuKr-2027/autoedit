@@ -76,6 +76,8 @@ export interface ElectronAPI {
   projectOpen: () => Promise<{ timeline: any; manifest: ElectronMediaManifest; projectDir: string } | null>;
   projectImportMedia: (paths: string[]) => Promise<ProbedMediaAsset[]>;
   projectResolveMediaPath: (assetId: string, manifest: ElectronMediaManifest, projectDir: string) => Promise<string>;
+  syncManifest: (manifest: ElectronMediaManifest) => Promise<void>;
+  syncProjectDir: (projectDir: string | null) => Promise<void>;
   
   // Legacy aliases
   importMedia: (filePaths: string[]) => Promise<ProbedMediaAsset[]>;
@@ -98,11 +100,28 @@ export interface ElectronAPI {
   onExportProgress: (callback: (data: any) => void) => (() => void);
 
   // Timeline Synchronization
-  syncTimeline: (timeline: any) => void;
-  syncManifest: (manifest: any) => void;
-  syncProjectDir: (projectDir: string | null) => void;
+  setTimeline: (timeline: any) => Promise<any>;
   addTrack: (type: 'video' | 'audio', name?: string) => Promise<any>;
-  onTimelineUpdated: (callback: (timeline: any) => void) => (() => void);
+  removeTrack: (trackId: string) => Promise<any>;
+  reorderTrack: (trackId: string, newIndex: number) => Promise<any>;
+  groupSelectedTracks: (trackIds: string[]) => Promise<any>;
+  addClip: (trackId: string, clip: any) => Promise<any>;
+  removeClip: (clipId: string) => Promise<any>;
+  moveClip: (clipId: string, newStartFrame: number, newTrackId?: string) => Promise<any>;
+  trimClip: (clipId: string, edge: 'start' | 'end', newFrame: number) => Promise<any>;
+  splitClip: (clipId: string, atFrame: number) => Promise<any>;
+  rippleDelete: (clipId: string) => Promise<any>;
+  setClipProperty: (clipId: string, property: string, value: any) => Promise<any>;
+  setTrackProperty: (trackId: string, property: string, value: any) => Promise<any>;
+  addTransition: (transition: any) => Promise<any>;
+  removeTransition: (transitionId: string) => Promise<any>;
+  addKeyframe: (clipId: string, property: string, frame: number, value: any, interpolation?: string) => Promise<any>;
+  removeKeyframe: (clipId: string, property: string, frameIndex: number) => Promise<any>;
+  addOverlay: (clipId: string, overlay: any) => Promise<any>;
+  removeOverlay: (clipId: string, overlayId: string) => Promise<any>;
+  onTimelineUpdated: (callback: (data: { timeline: any; transitions: any[] }) => void) => (() => void);
+  timelineSync: () => Promise<{ timeline: any; transitions: any[] }>;
+  timelinePushUpdate: (timeline: any, transitions?: any[]) => Promise<any>;
 
   // Search and Indexing
   indexAsset: (assetId: string, filePath: string) => Promise<{ success: boolean; error?: string }>;
@@ -212,6 +231,8 @@ export interface ElectronAPI {
   onJobCompleted: (callback: (data: any) => void) => (() => void);
   onJobFailed: (callback: (data: any) => void) => (() => void);
   onJobProgress: (callback: (data: { jobId: string; percent: number; stage: string }) => void) => (() => void);
+  awaitJob: (jobId: string) => Promise<any>;
+
 
   // Queue
   getQueueSize: () => Promise<number>;

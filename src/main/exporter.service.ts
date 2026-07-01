@@ -10,6 +10,7 @@ import { MediaManifest, resolveMediaPath } from './projectStore.service';
 import { resolveFontPath } from './services/fonts.service';
 import { buildOverlayFilters } from './services/overlayExporter.service';
 import { bakeMotionGraphic } from './services/motionGraphicBaker.service';
+import { renderCaptions } from './services/captionRenderer.service';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -23,6 +24,9 @@ export interface ExportSettings {
   audioBitrate: string;   // e.g. '192k'
   startFrame?: number;    // range export
   endFrame?: number;
+  burnCaptions?: boolean;
+  bakeMotionGraphics?: boolean;
+  includeMotionBlur?: boolean;
 }
 
 export interface ExportParams {
@@ -33,6 +37,8 @@ export interface ExportParams {
   settings: ExportSettings;
   onProgress: (percent: number, stage: string) => void;
   transitions?: any[];
+  subtitleSegments?: any[];
+  subtitleStyleName?: string;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -677,6 +683,134 @@ export function cancelExport(webContentsId: number): void {
 }
 
 export async function exportTimeline(
+  params: ExportParams,
+  webContentsId?: number
+): Promise<void> {
+  const { onProgress, settings, subtitleSegments, subtitleStyleName } = params;
+  const tempFilesToClean: string[] = [];
+
+  try {
+    // Stage 1: Transitions (base video track)
+    if (params.transitions && params.transitions.length > 0) {
+      onProgress(5, 'Rendering video transitions...');
+      const tempBaseVideoPath = path.join(os.tmpdir(), `clipai_temp_base_trans_${Date.now()}.mp4`);
+      tempFilesToClean.push(tempBaseVideoPath);
+
+      const { applyTransitionsToTimeline } = require('./services/transitionExporter.service');
+      await applyTransitionsToTimeline(
+        params.timeline,
+        params.manifest,
+        tempBaseVideoPath,
+        params.settings,
+        params.transitions,
+        params.projectDir,
+        (pct: number, stage: string) => onProgress(Math.round(pct * 0.4), `Transitions: ${stage}`)
+      );
+
+      const totalFrames = params.timeline.tracks.flatMap((t) => t.clips).reduce(
+        (max, c) => Math.max(max, c.startFrame + c.durationFrames), 0
+      );
+      const startFrame = params.settings.startFrame ?? 0;
+      const endFrame   = params.settings.endFrame   ?? totalFrames;
+      const durationSec = (endFrame - startFrame) / params.timeline.fps;
+
+      const baseVideoAssetId = `temp-base-video-${Date.now()}`;
+      
+      const currentManifest = {
+        assets: {
+          ...params.manifest.assets,
+          [baseVideoAssetId]: {
+            source: { type: 'external' as const, absolutePath: tempBaseVideoPath },
+            name: 'temp_base_video.mp4',
+            mediaType: 'video' as const,
+            sourceWidth: params.timeline.width,
+            sourceHeight: params.timeline.height,
+            duration: durationSec,
+            fps: params.timeline.fps
+          }
+        }
+      };
+
+      const primaryVideoTrack = params.timeline.tracks.find(t => t.type === 'video');
+      const updatedTracks = params.timeline.tracks.map(t => {
+        if (t.id === primaryVideoTrack?.id) {
+          const baseClip: Clip = {
+            id: `clip-base-${Date.now()}`,
+            mediaRef: baseVideoAssetId,
+            mediaType: 'video',
+            startFrame: startFrame,
+            durationFrames: endFrame - startFrame,
+            trimStartFrame: 0,
+            speed: 1,
+            opacity: 1,
+            volume: 1,
+            fadeInFrames: 0,
+            fadeOutFrames: 0,
+            transform: { centerX: 0.5, centerY: 0.5, width: 1, height: 1, rotation: 0 },
+            crop: { x: 0, y: 0, width: 1, height: 1 },
+          };
+          return { ...t, clips: [baseClip] };
+        }
+        return t;
+      });
+
+      params.timeline = {
+        ...params.timeline,
+        tracks: updatedTracks
+      };
+      params.manifest = currentManifest;
+      params.transitions = undefined;
+    }
+
+    // Stage 2 & 3: Composite + Motion Graphics
+    const hasCaptions = settings.burnCaptions && subtitleSegments && subtitleSegments.length > 0;
+    const finalOutputPath = params.outputPath;
+    const intermediateOutputPath = hasCaptions
+      ? path.join(os.tmpdir(), `clipai_temp_composite_${Date.now()}.mp4`)
+      : finalOutputPath;
+
+    if (hasCaptions) {
+      tempFilesToClean.push(intermediateOutputPath);
+      params.outputPath = intermediateOutputPath;
+    }
+
+    onProgress(45, 'Rendering overlays and composites...');
+    await exportTimelineInternal(params, webContentsId);
+
+    // Stage 4: Captions (Subtitles)
+    if (hasCaptions) {
+      onProgress(90, 'Burning captions...');
+      const captionSegments = subtitleSegments!.map((s: any) => ({
+        text: s.text,
+        start: s.startSec,
+        end: s.endSec
+      }));
+
+      await renderCaptions({
+        videoPath: intermediateOutputPath,
+        outputPath: finalOutputPath,
+        segments: captionSegments,
+        style: (subtitleStyleName as any) || 'TikTokBold'
+      });
+    }
+
+    onProgress(100, 'Done');
+  } finally {
+    // Clean up temporary files
+    for (const tempPath of tempFilesToClean) {
+      try {
+        if (fsSync.existsSync(tempPath)) {
+          fsSync.unlinkSync(tempPath);
+          console.log(`[Export Pipeline] Cleaned up temporary file: ${tempPath}`);
+        }
+      } catch (err: any) {
+        console.warn(`[Export Pipeline] Failed to delete temporary file ${tempPath}: ${err.message}`);
+      }
+    }
+  }
+}
+
+async function exportTimelineInternal(
   params: ExportParams,
   webContentsId?: number
 ): Promise<void> {

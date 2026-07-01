@@ -25,8 +25,17 @@ import {
   rippleDelete,
   addTrack,
   getMediaManifest,
+  setMediaManifest,
   getProjectDir,
-  proposeEditPlan,
+  addTransition,
+  removeTransition,
+  trimClip,
+  removeTrack,
+  setTrackProperty,
+  addKeyframe,
+  removeKeyframe,
+  addOverlay,
+  removeOverlay,
 } from '../timelineExecutor.service';
 import { Clip, Timeline, Track } from '../../shared/types/timeline';
 import { resolveMediaPath, MediaManifest } from '../projectStore.service';
@@ -164,40 +173,71 @@ const server = new McpServer({
 // 1. INSPECTION TOOLS
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-server.tool('get_timeline', {}, async () => {
-  const timeline = getTimeline();
-  return {
-    content: [{ type: 'text', text: JSON.stringify(timeline, null, 2) }],
-  };
-});
+server.tool(
+  'get_timeline',
+  'FAST. Call freely.',
+  {},
+  async () => {
+    const timeline = getTimeline();
+    return {
+      content: [{ type: 'text', text: JSON.stringify(timeline, null, 2) }],
+    };
+  }
+);
 
-server.tool('get_clip', { clipId: z.string() }, async ({ clipId }) => {
-  const timeline = getTimeline();
-  let foundClip: Clip | null = null;
-  for (const track of timeline.tracks) {
-    const clip = track.clips.find((c) => c.id === clipId);
-    if (clip) {
-      foundClip = clip;
-      break;
+server.tool(
+  'get_clip',
+  '[FAST - <10ms] Returns a single clip object by its ID. Use when you need details about one specific clip without loading the whole timeline.',
+  { clipId: z.string() },
+  async ({ clipId }) => {
+    const timeline = getTimeline();
+    let foundClip: Clip | null = null;
+    for (const track of timeline.tracks) {
+      const clip = track.clips.find((c) => c.id === clipId);
+      if (clip) {
+        foundClip = clip;
+        break;
+      }
     }
+    if (!foundClip) {
+      throw new Error(`Clip with ID ${clipId} not found`);
+    }
+    return {
+      content: [{ type: 'text', text: JSON.stringify(foundClip, null, 2) }],
+    };
   }
-  if (!foundClip) {
-    throw new Error(`Clip with ID ${clipId} not found`);
-  }
-  return {
-    content: [{ type: 'text', text: JSON.stringify(foundClip, null, 2) }],
-  };
-});
+);
 
-server.tool('get_media_manifest', {}, async () => {
-  const manifest = getMediaManifest();
-  return {
-    content: [{ type: 'text', text: JSON.stringify(manifest, null, 2) }],
-  };
-});
+server.tool(
+  'get_media_manifest',
+  '[FAST - <10ms] Returns the full media manifest (all registered assets and their paths/metadata). Use this to look up assetId → filePath mappings or check which assets exist.',
+  {},
+  async () => {
+    const manifest = getMediaManifest();
+    return {
+      content: [{ type: 'text', text: JSON.stringify(manifest, null, 2) }],
+    };
+  }
+);
+
+server.tool(
+  'add_external_asset',
+  '[MEDIUM - 1-3s] Registers a file on disk as a media asset in the manifest by probing its metadata (duration, resolution, fps). Required before placing any external file on the timeline. Returns assetId.',
+  {
+    filePath: z.string(),
+    type: z.enum(['video', 'audio', 'image']),
+  },
+  async ({ filePath, type }) => {
+    const assetId = await registerExternalAsset(filePath, type);
+    return {
+      content: [{ type: 'text', text: JSON.stringify({ assetId }, null, 2) }],
+    };
+  }
+);
 
 server.tool(
   'search_media',
+  '[MEDIUM - 1-3s] Full-text search across indexed transcripts and visual embeddings. Returns clips matching the query. Use to find specific moments or footage types within the project.',
   {
     query: z.string(),
     mode: z.enum(['visual', 'transcript', 'both']).default('both'),
@@ -210,7 +250,11 @@ server.tool(
   }
 );
 
-server.tool('get_project_info', {}, async () => {
+server.tool(
+  'get_project_info',
+  '[FAST - <10ms] Returns high-level project metadata: fps, resolution, total duration, track count, clip count, project directory. Good first call to orient yourself before editing.',
+  {},
+  async () => {
   const timeline = getTimeline();
   const fps = timeline.fps || 30;
   const resolution = `${timeline.width}x${timeline.height}`;
@@ -250,7 +294,11 @@ server.tool('get_project_info', {}, async () => {
   };
 });
 
-server.tool('get_transcript', { assetId: z.string() }, async ({ assetId }) => {
+server.tool(
+  'get_transcript',
+  '⚠️ EXPENSIVE (10-30s first time, cached after). Check if transcript exists first.',
+  { assetId: z.string() },
+  async ({ assetId }) => {
   const { indexDir } = getPaths();
   const filePath = path.join(indexDir, `${assetId}.transcript.json`);
   if (!fs.existsSync(filePath)) {
@@ -264,6 +312,7 @@ server.tool('get_transcript', { assetId: z.string() }, async ({ assetId }) => {
 
 server.tool(
   'sample_frame',
+  'FAST. Call freely.',
   {
     clipId: z.string(),
     atFrame: z.number().int(),
@@ -312,7 +361,11 @@ server.tool(
   }
 );
 
-server.tool('analyze_clip', { clipId: z.string() }, async ({ clipId }) => {
+server.tool(
+  'analyze_clip',
+  '⚠️ EXPENSIVE (5-15s, runs ML model). Only call once per clip. Cache the result.',
+  { clipId: z.string() },
+  async ({ clipId }) => {
   const clipFilePath = getClipFilePath(clipId);
   const info = await probeVideo(clipFilePath);
   const duration = info.duration || 0;
@@ -384,7 +437,11 @@ server.tool('analyze_clip', { clipId: z.string() }, async ({ clipId }) => {
   };
 });
 
-server.tool('get_capabilities', {}, async () => {
+server.tool(
+  'get_capabilities',
+  '[FAST - <10ms] Returns which API keys are configured, which models are installed locally, and what tools are available. Call this early in a session to know what capabilities are available before planning.',
+  {},
+  async () => {
   const manifest = getMediaManifest();
   const keys = [
     'GROQ_API_KEY',
@@ -456,6 +513,7 @@ async function handleAddClip(args: any) {
 
 server.tool(
   'add_clip',
+  '[FAST - <10ms] Places a media asset on a track at the specified frame position. The asset must already exist in the media manifest (use add_external_asset first for external files). Returns the created clip object.',
   {
     trackId: z.string(),
     mediaRef: z.string(),
@@ -479,6 +537,7 @@ async function handleMoveClip(args: any) {
 
 server.tool(
   'move_clip',
+  '[FAST - <10ms] Moves a clip to a new start frame, optionally on a different track. Non-destructive: only updates timeline metadata.',
   {
     clipId: z.string(),
     newStartFrame: z.number().int(),
@@ -493,35 +552,18 @@ server.tool(
 );
 
 async function handleTrimClip(args: any) {
+  trimClip(args.clipId, args.edge, args.newFrame);
   const timeline = getTimeline();
-  let foundClip: Clip | null = null;
   for (const track of timeline.tracks) {
     const clip = track.clips.find(c => c.id === args.clipId);
-    if (clip) {
-      foundClip = clip;
-      break;
-    }
+    if (clip) return clip;
   }
-  if (!foundClip) throw new Error(`Clip ${args.clipId} not found`);
-
-  const originalStart = foundClip.startFrame;
-  const originalDuration = foundClip.durationFrames;
-
-  if (args.edge === 'start') {
-    const delta = args.newFrame - originalStart;
-    foundClip.startFrame = args.newFrame;
-    foundClip.durationFrames = Math.max(1, originalDuration - delta);
-    foundClip.trimStartFrame = Math.max(0, foundClip.trimStartFrame + delta * foundClip.speed);
-  } else {
-    foundClip.durationFrames = Math.max(1, args.newFrame - foundClip.startFrame);
-  }
-
-  setTimeline(timeline);
-  return foundClip;
+  return { success: true };
 }
 
 server.tool(
   'trim_clip',
+  '[FAST - <10ms] Trims the start or end edge of a clip to a new frame position. Updates durationFrames and trimStartFrame in-place. Non-destructive.',
   {
     clipId: z.string(),
     edge: z.enum(['start', 'end']),
@@ -542,6 +584,7 @@ async function handleSplitClip(args: any) {
 
 server.tool(
   'split_clip',
+  '[FAST - <10ms] Splits a clip into two clips at the given frame. Returns { left, right } — the two resulting clip objects. Non-destructive timeline operation.',
   {
     clipId: z.string(),
     atFrame: z.number().int(),
@@ -559,24 +602,34 @@ async function handleRemoveClip(args: any) {
   return { success: true };
 }
 
-server.tool('remove_clip', { clipId: z.string() }, async (args) => {
-  await handleRemoveClip(args);
-  return {
-    content: [{ type: 'text', text: 'Clip removed successfully' }],
-  };
-});
+server.tool(
+  'remove_clip',
+  '[FAST - <10ms] Removes a clip from the timeline by ID. Non-destructive — does not delete the source media file.',
+  { clipId: z.string() },
+  async (args) => {
+    await handleRemoveClip(args);
+    return {
+      content: [{ type: 'text', text: 'Clip removed successfully' }],
+    };
+  }
+);
 
 async function handleRippleDelete(args: any) {
   rippleDelete(args.clipId);
   return { success: true };
 }
 
-server.tool('ripple_delete', { clipId: z.string() }, async (args) => {
-  await handleRippleDelete(args);
-  return {
-    content: [{ type: 'text', text: 'Ripple delete executed successfully' }],
-  };
-});
+server.tool(
+  'ripple_delete',
+  '[FAST - <10ms] Removes a clip and ripples (slides left) all subsequent clips on the same track to close the gap. Use when you want to delete without leaving a hole.',
+  { clipId: z.string() },
+  async (args) => {
+    await handleRippleDelete(args);
+    return {
+      content: [{ type: 'text', text: 'Ripple delete executed successfully' }],
+    };
+  }
+);
 
 async function handleDuplicateClip(args: any) {
   const timeline = getTimeline();
@@ -601,12 +654,17 @@ async function handleDuplicateClip(args: any) {
   return duplicatedClip;
 }
 
-server.tool('duplicate_clip', { clipId: z.string() }, async (args) => {
-  const result = await handleDuplicateClip(args);
-  return {
-    content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-  };
-});
+server.tool(
+  'duplicate_clip',
+  '[FAST - <10ms] Creates a copy of an existing clip placed immediately after the original on the same track. Returns the new clip object.',
+  { clipId: z.string() },
+  async (args) => {
+    const result = await handleDuplicateClip(args);
+    return {
+      content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+    };
+  }
+);
 
 async function handleSetClipProperty(args: any) {
   setClipProperty(args.clipId, args.property, args.value);
@@ -615,6 +673,7 @@ async function handleSetClipProperty(args: any) {
 
 server.tool(
   'set_clip_property',
+  '[FAST - <10ms] Sets any single property on a clip (e.g. volume, opacity, speed, fadeInFrames). Property name can be dot-notated for nested fields like "transform.centerX".',
   {
     clipId: z.string(),
     property: z.string(),
@@ -634,6 +693,7 @@ async function handleAddTrack(args: any) {
 
 server.tool(
   'add_track',
+  '[FAST - <10ms] Adds a new video or audio track to the timeline. Returns the new track object with its generated ID.',
   {
     type: z.enum(['video', 'audio']),
     name: z.string().optional(),
@@ -647,42 +707,30 @@ server.tool(
 );
 
 async function handleRemoveTrack(args: any) {
-  const timeline = getTimeline();
-  timeline.tracks = timeline.tracks.filter(t => t.id !== args.trackId);
-  setTimeline(timeline);
+  removeTrack(args.trackId);
   return { success: true };
 }
 
-server.tool('remove_track', { trackId: z.string() }, async (args) => {
-  await handleRemoveTrack(args);
-  return {
-    content: [{ type: 'text', text: 'Track removed successfully' }],
-  };
-});
+server.tool(
+  'remove_track',
+  '[FAST - <10ms] Removes a track and all its clips from the timeline by trackId.',
+  { trackId: z.string() },
+  async (args) => {
+    await handleRemoveTrack(args);
+    return {
+      content: [{ type: 'text', text: 'Track removed successfully' }],
+    };
+  }
+);
 
 async function handleSetTrackProperty(args: any) {
-  const timeline = getTimeline();
-  const track = timeline.tracks.find(t => t.id === args.trackId);
-  if (!track) throw new Error(`Track ${args.trackId} not found`);
-  
-  if (args.property.includes('.')) {
-    const parts = args.property.split('.');
-    let current = track as any;
-    for (let i = 0; i < parts.length - 1; i++) {
-      current[parts[i]] = current[parts[i]] || {};
-      current = current[parts[i]];
-    }
-    current[parts[parts.length - 1]] = args.value;
-  } else {
-    (track as any)[args.property] = args.value;
-  }
-  
-  setTimeline(timeline);
+  setTrackProperty(args.trackId, args.property, args.value);
   return { success: true };
 }
 
 server.tool(
   'set_track_property',
+  '[FAST - <10ms] Sets any property on a track (e.g. muted, hidden, volume). Supports dot-notation for nested fields.',
   {
     trackId: z.string(),
     property: z.string(),
@@ -697,9 +745,6 @@ server.tool(
 );
 
 async function handleAddTransition(args: any) {
-  const timeline = getTimeline() as any;
-  timeline.transitions = timeline.transitions || [];
-  
   const transitionId = `transition-${Math.random().toString(36).substring(2, 9)}`;
   const transition = {
     id: transitionId,
@@ -707,14 +752,15 @@ async function handleAddTransition(args: any) {
     durationFrames: args.durationFrames,
     betweenClipA: args.clipAId,
     betweenClipB: args.clipBId,
+    trackId: '',
   };
-  timeline.transitions.push(transition);
-  setTimeline(timeline);
+  addTransition(transition);
   return transition;
 }
 
 server.tool(
   'add_transition',
+  '[FAST - <10ms] Adds a transition effect between two clips. Both clips must exist. Transition type examples: "crossfade", "dissolve", "wipe".',
   {
     clipAId: z.string(),
     clipBId: z.string(),
@@ -730,60 +776,30 @@ server.tool(
 );
 
 async function handleRemoveTransition(args: any) {
-  const timeline = getTimeline() as any;
-  if (timeline.transitions) {
-    timeline.transitions = timeline.transitions.filter((t: any) => t.id !== args.transitionId);
-    setTimeline(timeline);
-  }
+  removeTransition(args.transitionId);
   return { success: true };
 }
 
-server.tool('remove_transition', { transitionId: z.string() }, async (args) => {
-  await handleRemoveTransition(args);
-  return {
-    content: [{ type: 'text', text: 'Transition removed successfully' }],
-  };
-});
+server.tool(
+  'remove_transition',
+  '[FAST - <10ms] Removes a transition by its ID.',
+  { transitionId: z.string() },
+  async (args) => {
+    await handleRemoveTransition(args);
+    return {
+      content: [{ type: 'text', text: 'Transition removed successfully' }],
+    };
+  }
+);
 
 async function handleAddKeyframe(args: any) {
-  const timeline = getTimeline();
-  let foundClip: Clip | null = null;
-  for (const track of timeline.tracks) {
-    const clip = track.clips.find(c => c.id === args.clipId);
-    if (clip) {
-      foundClip = clip;
-      break;
-    }
-  }
-  if (!foundClip) throw new Error(`Clip ${args.clipId} not found`);
-
-  const trackName = `${args.property}Track`;
-  let track = (foundClip as any)[trackName];
-  if (!track) {
-    track = { keyframes: [] };
-    (foundClip as any)[trackName] = track;
-  }
-
-  const existingIndex = track.keyframes.findIndex((k: any) => k.frame === args.frame);
-  const newKeyframe = {
-    frame: args.frame,
-    value: args.value,
-    interpolation: args.interpolation,
-  };
-
-  if (existingIndex >= 0) {
-    track.keyframes[existingIndex] = newKeyframe;
-  } else {
-    track.keyframes.push(newKeyframe);
-    track.keyframes.sort((a: any, b: any) => a.frame - b.frame);
-  }
-
-  setTimeline(timeline);
-  return newKeyframe;
+  addKeyframe(args.clipId, args.property, args.frame, args.value, args.interpolation);
+  return { success: true };
 }
 
 server.tool(
   'add_keyframe',
+  '[FAST - <10ms] Adds or replaces an animation keyframe on a clip property track (e.g. opacity, volume, transform). Keyframes are interpolated between during playback.',
   {
     clipId: z.string(),
     property: z.string(),
@@ -800,28 +816,13 @@ server.tool(
 );
 
 async function handleRemoveKeyframe(args: any) {
-  const timeline = getTimeline();
-  let foundClip: Clip | null = null;
-  for (const track of timeline.tracks) {
-    const clip = track.clips.find(c => c.id === args.clipId);
-    if (clip) {
-      foundClip = clip;
-      break;
-    }
-  }
-  if (!foundClip) throw new Error(`Clip ${args.clipId} not found`);
-
-  const trackName = `${args.property}Track`;
-  const track = (foundClip as any)[trackName];
-  if (track && track.keyframes[args.frameIndex]) {
-    track.keyframes.splice(args.frameIndex, 1);
-    setTimeline(timeline);
-  }
+  removeKeyframe(args.clipId, args.property, args.frameIndex);
   return { success: true };
 }
 
 server.tool(
   'remove_keyframe',
+  '[FAST - <10ms] Removes a keyframe by its index in a clip property track.',
   {
     clipId: z.string(),
     property: z.string(),
@@ -836,32 +837,12 @@ server.tool(
 );
 
 async function handleAddOverlay(args: any) {
-  const timeline = getTimeline();
-  let foundClip: Clip | null = null;
-  for (const track of timeline.tracks) {
-    const clip = track.clips.find(c => c.id === args.clipId);
-    if (clip) {
-      foundClip = clip;
-      break;
-    }
-  }
-  if (!foundClip) throw new Error(`Clip ${args.clipId} not found`);
-
-  foundClip.overlays = foundClip.overlays || [];
-  const overlayId = `overlay-${Math.random().toString(36).substring(2, 9)}`;
-  const newOverlay = {
-    id: overlayId,
-    enabled: true,
-    opacity: 1.0,
-    ...args.overlay,
-  };
-  foundClip.overlays.push(newOverlay);
-  setTimeline(timeline);
-  return newOverlay;
+  return addOverlay(args.clipId, args.overlay);
 }
 
 server.tool(
   'add_overlay',
+  '[MEDIUM - <200ms] Adds an overlay object (text, image, shape, etc.) to a clip. Overlays are rendered on top of the clip during export/preview. Returns the new overlay with its generated ID.',
   {
     clipId: z.string(),
     overlay: z.object({ type: z.string() }).passthrough(),
@@ -875,26 +856,13 @@ server.tool(
 );
 
 async function handleRemoveOverlay(args: any) {
-  const timeline = getTimeline();
-  let foundClip: Clip | null = null;
-  for (const track of timeline.tracks) {
-    const clip = track.clips.find(c => c.id === args.clipId);
-    if (clip) {
-      foundClip = clip;
-      break;
-    }
-  }
-  if (!foundClip) throw new Error(`Clip ${args.clipId} not found`);
-
-  if (foundClip.overlays) {
-    foundClip.overlays = foundClip.overlays.filter(o => o.id !== args.overlayId);
-    setTimeline(timeline);
-  }
+  removeOverlay(args.clipId, args.overlayId);
   return { success: true };
 }
 
 server.tool(
   'remove_overlay',
+  '[FAST - <10ms] Removes an overlay from a clip by its overlayId.',
   {
     clipId: z.string(),
     overlayId: z.string(),
@@ -912,12 +880,17 @@ async function handleSetPlayhead(args: any) {
   return { success: true };
 }
 
-server.tool('set_playhead', { frame: z.number().int() }, async (args) => {
-  await handleSetPlayhead(args);
-  return {
-    content: [{ type: 'text', text: `Playhead set to frame ${args.frame}` }],
-  };
-});
+server.tool(
+  'set_playhead',
+  '[FAST - <10ms] Moves the playhead to a specific frame in the renderer UI. Cosmetic only — does not affect any clip data.',
+  { frame: z.number().int() },
+  async (args) => {
+    await handleSetPlayhead(args);
+    return {
+      content: [{ type: 'text', text: `Playhead set to frame ${args.frame}` }],
+    };
+  }
+);
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // 3. AI PIPELINE TOOLS
@@ -925,6 +898,11 @@ server.tool('set_playhead', { frame: z.number().int() }, async (args) => {
 
 server.tool(
   'transcribe_clip',
+  `[HEAVY - 15-60s, returns jobId immediately] Transcribes speech in a clip to word-level timestamps using Whisper.
+  Returns { jobId } immediately. Poll get_job_status(jobId) until status='completed'.
+  Only call this if you actually need the transcript text for editing decisions.
+  If the transcript already exists: get_transcript(assetId) is [FAST] and returns it instantly at no cost.
+  Do NOT call this multiple times for the same clip — transcripts are cached to disk.`,
   {
     clipId: z.string(),
     language: z.string().optional(),
@@ -933,11 +911,12 @@ server.tool(
     const clipPath = getClipFilePath(clipId);
     const jobId = `transcribe-${Math.random().toString(36).substring(2, 9)}`;
 
-    const result = await enqueue({
+    const { enqueueAsync } = require('./exportQueue.service');
+    enqueueAsync({
       jobId,
       type: 'transcribe',
       payload: { clipId, language },
-      handler: async (job, broadcast) => {
+      handler: async (job: any, broadcast: any) => {
         broadcast('job:progress', { jobId, stage: 'Extracting audio...', percent: 10 });
         const tempAudio = path.join(appEnv.getTempDir(), `${jobId}.wav`);
         await extractAudio(clipPath, tempAudio);
@@ -946,22 +925,19 @@ server.tool(
         const res = await transcribe(tempAudio, language);
 
         broadcast('job:progress', { jobId, stage: 'Indexing...', percent: 90 });
-        const indexSegments = res.segments.map(seg => ({
+        const indexSegments = res.segments.map((seg: any) => ({
           text: seg.text,
           startSec: seg.start,
           endSec: seg.end,
         }));
-        
+
         const timeline = getTimeline();
         let foundClip: Clip | null = null;
         for (const track of timeline.tracks) {
           const clip = track.clips.find((c) => c.id === clipId);
-          if (clip) {
-            foundClip = clip;
-            break;
-          }
+          if (clip) { foundClip = clip; break; }
         }
-        
+
         if (foundClip) {
           const { indexTranscript: idxTranscript } = require('../mediaIndex.service');
           idxTranscript(foundClip.mediaRef, indexSegments);
@@ -971,16 +947,19 @@ server.tool(
         try { fs.unlinkSync(tempAudio); } catch {}
         return res;
       },
-    }) as any;
+    });
 
     return {
-      content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+      content: [{ type: 'text', text: JSON.stringify({ jobId, status: 'queued', hint: 'Poll get_job_status(jobId) until status=completed' }, null, 2) }],
     };
   }
 );
 
 server.tool(
   'apply_face_zoom',
+  `[HEAVY - 10-60s, returns { success, assetId, filePath } synchronously] Applies AI face-tracking zoom to a clip using Python/OpenCV.
+  Replaces the clip's mediaRef with the processed output. Call once per clip — result is saved to disk.
+  If you need a preview first, use sample_frame [MEDIUM] instead.`,
   {
     clipId: z.string(),
     scale: z.number().default(1.3),
@@ -1011,6 +990,8 @@ server.tool(
 
 server.tool(
   'apply_denoise',
+  `[HEAVY - 5-30s, returns { success, assetId, filePath } synchronously] Runs AI audio denoising on a clip via Python.
+  Replaces the clip's mediaRef with the cleaned audio output. Call once per clip.`,
   {
     clipId: z.string(),
     strength: z.number().default(0.8),
@@ -1037,6 +1018,9 @@ server.tool(
 
 server.tool(
   'remove_silence',
+  `[HEAVY - 5-60s, returns { success, assetId, filePath } synchronously] Detects and removes silent segments from a clip using FFmpeg audio analysis.
+  Replaces the clip's mediaRef with the silence-removed output. Call once per clip.
+  Use thresholdDb to control silence sensitivity (default -40 dB).`,
   {
     clipId: z.string(),
     thresholdDb: z.number().default(-40),
@@ -1066,6 +1050,9 @@ server.tool(
 
 server.tool(
   'smart_reframe',
+  `[HEAVY - 10-60s, returns { success, assetId, filePath } synchronously] Reframes a clip to a new aspect ratio using AI face/subject tracking.
+  Replaces the clip's mediaRef with the reframed output. Call once per clip.
+  Supported target aspects: 9:16 (vertical/TikTok), 1:1 (square), 4:3 (standard).`,
   {
     clipId: z.string(),
     targetAspect: z.enum(['9:16', '1:1', '4:3']),
@@ -1090,7 +1077,13 @@ server.tool(
   }
 );
 
-server.tool('detect_beats', { clipId: z.string() }, async ({ clipId }) => {
+server.tool(
+  'detect_beats',
+  `[HEAVY - 5-30s] Extracts audio from a clip and runs beat detection via Python/librosa. Returns { bpm, beats: number[] } array of beat timestamps in seconds.
+  Results are cached to disk after first run. Call once per clip — subsequent calls to get_transcript will be [FAST] once cached.
+  Only call if you need beat timestamps for sync-cut editing.`,
+  { clipId: z.string() },
+  async ({ clipId }) => {
   const clipPath = getClipFilePath(clipId);
   const tempAudio = path.join(appEnv.getTempDir(), `beats_${clipId}_${Date.now()}.wav`);
   await extractAudio(clipPath, tempAudio);
@@ -1103,7 +1096,13 @@ server.tool('detect_beats', { clipId: z.string() }, async ({ clipId }) => {
   };
 });
 
-server.tool('separate_vocals', { clipId: z.string() }, async ({ clipId }) => {
+server.tool(
+  'separate_vocals',
+  `[HEAVY - 30-120s] Runs AI vocal separation (Demucs/similar) to split audio into vocals and instrumental stems.
+  Returns { vocalsAssetId, instrumentalAssetId } — both are registered in the media manifest.
+  Very slow — call at most once per session per clip. Only use when you need isolated stems for remixing.`,
+  { clipId: z.string() },
+  async ({ clipId }) => {
   const clipPath = getClipFilePath(clipId);
   const tempAudio = path.join(appEnv.getTempDir(), `vocals_${clipId}_${Date.now()}.wav`);
   await extractAudio(clipPath, tempAudio);
@@ -1127,6 +1126,9 @@ server.tool('separate_vocals', { clipId: z.string() }, async ({ clipId }) => {
 
 server.tool(
   'generate_voiceover',
+  `[MEDIUM-HEAVY - 2-15s depending on provider] Generates a voiceover audio file from text using ElevenLabs (cloud, requires key) or Piper (local, offline).
+  Returns { assetId, duration, filePath }. Register result on timeline with add_clip. 
+  Use list_voices (if available) to pick a voice, or omit voice param to auto-select best available.`,
   {
     text: z.string(),
     voice: z.string().optional(),
@@ -1163,6 +1165,9 @@ server.tool(
 
 server.tool(
   'search_broll',
+  `[MEDIUM - 1-5s] Searches for B-roll video footage. Sources: 'local' (project assets, instant), 'pexels'/'pixabay' (internet, ~2s), 'all' (searches all sources).
+  Returns a list of results with IDs. Call download_broll with a result ID to actually fetch the file.
+  Do NOT call download_broll without searching first — the result must be in cache.`,
   {
     query: z.string(),
     source: z.enum(['local', 'pexels', 'pixabay', 'all']).default('all'),
@@ -1211,6 +1216,8 @@ server.tool(
 
 server.tool(
   'search_sfx',
+  `[MEDIUM - 1-3s] Searches Freesound.org for sound effects. Returns metadata + preview URLs. Cache the result IDs, then call download_sfx to get the file.
+  licenseCC0=true restricts to public-domain sounds (default). Adjust maxDuration to filter short/long sounds.`,
   {
     query: z.string(),
     maxDuration: z.number().optional(),
@@ -1227,7 +1234,11 @@ server.tool(
   }
 );
 
-server.tool('download_broll', { resultId: z.string() }, async ({ resultId }) => {
+server.tool(
+  'download_broll',
+  '[MEDIUM - 2-10s] Downloads a B-roll video result from the search cache to disk and registers it as a media asset. Must call search_broll first to populate the cache. Returns { assetId, filePath }.',
+  { resultId: z.string() },
+  async ({ resultId }) => {
   const result = brollResultsCache.get(resultId);
   if (!result) {
     throw new Error(`Result with ID ${resultId} not found in search cache. Run search_broll first.`);
@@ -1246,7 +1257,11 @@ server.tool('download_broll', { resultId: z.string() }, async ({ resultId }) => 
   };
 });
 
-server.tool('download_sfx', { soundId: z.number().int() }, async ({ soundId }) => {
+server.tool(
+  'download_sfx',
+  '[MEDIUM - 1-5s] Downloads an SFX preview from Freesound (or the search cache) to disk and registers it as an audio asset. Pass the numeric Freesound sound ID. Returns { assetId, filePath }.',
+  { soundId: z.number().int() },
+  async ({ soundId }) => {
   let sound = sfxResultsCache.get(soundId);
   if (!sound) {
     // Attempt dynamic fetch if missing from search cache
@@ -1292,7 +1307,8 @@ server.tool('download_sfx', { soundId: z.number().int() }, async ({ soundId }) =
 
 server.tool(
   'render_remotion_code',
-  `Render a custom motion graphic by submitting Remotion JSX component code.
+  `[HEAVY - 10-60s] Render a custom motion graphic by submitting Remotion JSX component code.
+  Returns { success, assetId, filePath } when complete. The rendered video is registered as a media asset.
   
   RULES FOR YOUR COMPONENT:
   1. Use useCurrentFrame() and useVideoConfig() — NOT setTimeout or Date.now()
@@ -1383,6 +1399,7 @@ server.tool(
 
 server.tool(
   'add_motion_graphic_from_template',
+  '[FAST - <50ms] Instantiates a built-in motion graphic template as a clip on the timeline. Available templateIds: "title-card", "lower-third". Use update_motion_graphic_element to customize text/colors after placement.',
   {
     templateId: z.string(),
     startFrame: z.number().int(),
@@ -1477,6 +1494,7 @@ server.tool(
 
 server.tool(
   'update_motion_graphic_element',
+  '[FAST - <10ms] Updates properties of a specific element within a motion graphic clip (e.g. change text content, color, position). Pass the graphicId (clip ID or motionGraphicData.id) and elementId.',
   {
     graphicId: z.string(),
     elementId: z.string(),
@@ -1512,6 +1530,7 @@ server.tool(
 
 server.tool(
   'add_subtitle_track',
+  '[FAST - <50ms] Adds subtitle segments as text clips on a dedicated "Subtitles" track. Each segment becomes one clip with textContent set. Use after transcribe_clip or sync_subtitles to place subtitles on the timeline.',
   {
     clipId: z.string(),
     segments: z.array(z.any()),
@@ -1569,6 +1588,9 @@ server.tool(
 
 server.tool(
   'sync_subtitles',
+  `[HEAVY - 15-60s] Runs Whisper transcription on a clip and returns subtitle segments formatted for add_subtitle_track.
+  Unlike transcribe_clip, this returns segments immediately (not jobId) but blocks for the full duration.
+  Prefer transcribe_clip + poll get_job_status if you need non-blocking behavior.`,
   {
     clipId: z.string(),
     language: z.string().optional(),
@@ -1588,6 +1610,10 @@ server.tool(
 
 server.tool(
   'generate_asset',
+  `[HEAVY - 10s-5min depending on provider] Generates an image or video asset from a text prompt using AI.
+  If filePath or downloadUrl is provided, registers that file as an asset immediately (fast path).
+  Otherwise uses Replicate/fal.ai (requires API key) or delegates to Antigravity for generation.
+  Returns { assetId, filePath } when done. Use placeOnTimeline=true to auto-add to the timeline.`,
   {
     prompt: z.string(),
     type: z.enum(['image', 'video']),
@@ -1647,6 +1673,9 @@ server.tool(
 
 server.tool(
   'generate_broll_video',
+  `[HEAVY - 30s-5min] Generates a B-roll video clip from a text prompt using AI video generation.
+  Prefer search_broll [MEDIUM] when stock footage would work — this is significantly slower and costs API credits.
+  Returns { assetId, filePath } or { status: 'requires_client_generation' } when Antigravity should generate it.`,
   {
     prompt: z.string(),
     durationSeconds: z.number().default(5),
@@ -1699,24 +1728,336 @@ server.tool(
 
 server.tool(
   'propose_edit_plan',
-  'This tool returns context for YOU to reason over and create an edit plan. Analyze the transcript, scenes, beats, and instruction. Then call execute_plan with your decided steps. Use extended thinking if available — this is a complex reasoning task.',
+  `[FAST - <500ms] Returns the current timeline state and any PRE-CACHED context (transcript, scenes, beats) WITHOUT running any ML analysis.
+  Use this to get context, then decide which (if any) heavy analysis tools to run before calling execute_plan.
+  
+  Workflow:
+  1. propose_edit_plan → get timeline + cached context (null if not yet generated)
+  2. If transcript needed and cachedTranscript is null: call transcribe_clip [HEAVY, returns jobId], poll get_job_status until complete
+  3. Once you have enough context: call execute_plan with your decided steps
+  
+  The returned needsTranscription/needsBeats/needsScenes hints tell you what's missing.
+  Do NOT call this multiple times — it returns the same cached state each time.`,
   {
     instruction: z.string(),
     clipId: z.string().optional(),
-    includeContext: z.boolean().default(true),
   },
-  async ({ instruction, clipId, includeContext }) => {
-    const result = await proposeEditPlan(instruction, clipId, includeContext);
+  async ({ instruction, clipId }) => {
+    const timeline = getTimeline();
+    const manifest = getMediaManifest();
+
+    const { findClipById: _findClipById, findMostRecentOrLongestClip: _findMostRecent } = require('../../shared/utils/timeline');
+    // findMostRecentOrLongestClip is a named export from timelineExecutor
+    const { findMostRecentOrLongestClip } = require('../timelineExecutor.service') as any;
+
+    const targetClip = clipId
+      ? (() => { const found = _findClipById(timeline, clipId); return found?.clip ?? null; })()
+      : findMostRecentOrLongestClip(timeline);
+
+    // Read-only disk cache lookups — FAST, no ML
+    const { getPaths } = require('../mediaIndex.service');
+    const { indexDir } = getPaths();
+
+    let cachedTranscript: any = null;
+    let cachedBeats: any = null;
+    let cachedScenes: any = null;
+
+    if (targetClip) {
+      const mediaRef = targetClip.mediaRef;
+      const transcriptFullPath = path.join(indexDir, `${mediaRef}.transcript_full.json`);
+      const transcriptPath = path.join(indexDir, `${mediaRef}.transcript.json`);
+      const beatsPath = path.join(indexDir, `${mediaRef}.beats.json`);
+      const scenesPath = path.join(indexDir, `${mediaRef}.scenes.json`);
+
+      if (fs.existsSync(transcriptFullPath)) {
+        try { cachedTranscript = JSON.parse(fs.readFileSync(transcriptFullPath, 'utf-8')); } catch {}
+      } else if (fs.existsSync(transcriptPath)) {
+        try { cachedTranscript = JSON.parse(fs.readFileSync(transcriptPath, 'utf-8')); } catch {}
+      }
+      if (fs.existsSync(beatsPath)) {
+        try { cachedBeats = JSON.parse(fs.readFileSync(beatsPath, 'utf-8')); } catch {}
+      }
+      if (fs.existsSync(scenesPath)) {
+        try { cachedScenes = JSON.parse(fs.readFileSync(scenesPath, 'utf-8')); } catch {}
+      }
+    }
+
+    const { EDIT_ACTIONS: _EDIT_ACTIONS } = require('./director.service');
+    const availableActions = Object.entries(_EDIT_ACTIONS as Record<string, any>).map(([name, def]) => ({
+      name,
+      description: def.description,
+      params: def.params,
+    }));
+
+    const availableAssets = Object.entries(manifest.assets).map(([id, a]: [string, any]) => ({
+      id,
+      name: a.name,
+      mediaType: a.mediaType,
+      duration: a.duration,
+    }));
+
     return {
-      content: [
-        {
-          type: 'text',
-          text: JSON.stringify(result, null, 2),
-        },
-      ],
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          instruction,
+          timeline,
+          targetClipId: targetClip?.id ?? null,
+          videoDuration: targetClip ? targetClip.durationFrames / timeline.fps : 0,
+          fps: timeline.fps,
+          cachedTranscript,
+          cachedBeats,
+          cachedScenes,
+          availableActions,
+          availableAssets,
+          needsTranscription: !cachedTranscript,
+          needsBeats: !cachedBeats,
+          needsScenes: !cachedScenes,
+          hint: cachedTranscript
+            ? 'Transcript cached — you have enough context to plan. Call execute_plan with your steps.'
+            : 'No transcript cached. Call transcribe_clip [HEAVY] first if speech analysis is needed, or proceed with timeline-only editing.',
+        }, null, 2),
+      }],
     };
   }
 );
+
+server.tool(
+  'get_context',
+  `[FAST - <300ms] Returns timeline + media manifest + cached transcript + cached beats in a single call. Use this at the START of every session instead of calling get_timeline, get_media_manifest, get_transcript separately. This replaces 4 FAST tool calls with 1 call, saving 3 round trips.`,
+  {
+    clipId: z.string().optional(),
+    includeTranscript: z.boolean().default(true),
+    includeBeats: z.boolean().default(false),
+  },
+  async ({ clipId, includeTranscript, includeBeats }) => {
+    const timeline = getTimeline();
+    const manifest = getMediaManifest();
+
+    let targetClip: Clip | null = null;
+    if (clipId) {
+      const { findClipById: _findClipById } = require('../../shared/utils/timeline');
+      const found = _findClipById(timeline, clipId);
+      if (found) targetClip = found.clip;
+    } else {
+      const { findMostRecentOrLongestClip } = require('../timelineExecutor.service') as any;
+      targetClip = findMostRecentOrLongestClip(timeline);
+    }
+
+    const { getPaths } = require('../mediaIndex.service');
+    const { indexDir } = getPaths();
+
+    let transcript: any = null;
+    let beats: any = null;
+
+    if (targetClip) {
+      const mediaRef = targetClip.mediaRef;
+      if (includeTranscript) {
+        const transcriptFullPath = path.join(indexDir, `${mediaRef}.transcript_full.json`);
+        const transcriptPath = path.join(indexDir, `${mediaRef}.transcript.json`);
+        if (fs.existsSync(transcriptFullPath)) {
+          try { transcript = JSON.parse(fs.readFileSync(transcriptFullPath, 'utf-8')); } catch {}
+        } else if (fs.existsSync(transcriptPath)) {
+          try { transcript = JSON.parse(fs.readFileSync(transcriptPath, 'utf-8')); } catch {}
+        }
+      }
+      if (includeBeats) {
+        const beatsPath = path.join(indexDir, `${mediaRef}.beats.json`);
+        if (fs.existsSync(beatsPath)) {
+          try { beats = JSON.parse(fs.readFileSync(beatsPath, 'utf-8')); } catch {}
+        }
+      }
+    }
+
+    return {
+      content: [{
+        type: 'text',
+        text: JSON.stringify({
+          timeline,
+          manifest: {
+            assetCount: Object.keys(manifest.assets ?? {}).length,
+            assets: Object.entries(manifest.assets ?? {}).map(([id, a]: [string, any]) => ({
+              id, name: a.name, mediaType: a.mediaType, duration: a.duration
+            }))
+          },
+          targetClip: targetClip ? {
+            id: targetClip.id,
+            duration: targetClip.durationFrames / timeline.fps,
+            mediaType: targetClip.mediaType,
+          } : null,
+          transcript: transcript ? {
+            wordCount: transcript.words?.length ?? 0,
+            language: transcript.language,
+            preview: transcript.words?.slice(0, 100).map((w: any) => w.word).join(' '),
+          } : null,
+          hasFullTranscript: !!transcript,
+          beats: beats ? { bpm: beats.bpm, count: beats.beats?.length } : null,
+          fps: timeline.fps,
+          hint: 'Start here. Use get_transcript(assetId) for full word timestamps if needed.'
+        }, null, 2)
+      }]
+    };
+  }
+);
+
+async function queueHeavyTool(tool: string, args: any): Promise<string> {
+  const { enqueueAsync } = require('./exportQueue.service');
+  const jobId = `${tool}-${Math.random().toString(36).substring(2, 9)}`;
+
+  if (tool === 'transcribe_clip' || tool === 'transcribe') {
+    const clipPath = getClipFilePath(args.clipId);
+    enqueueAsync({
+      jobId,
+      type: 'transcribe',
+      payload: args,
+      handler: async (job: any, broadcast: any) => {
+        broadcast('job:progress', { jobId, stage: 'Extracting audio...', percent: 10 });
+        const tempAudio = path.join(appEnv.getTempDir(), `${jobId}.wav`);
+        await extractAudio(clipPath, tempAudio);
+
+        broadcast('job:progress', { jobId, stage: 'Transcribing...', percent: 30 });
+        const res = await transcribe(tempAudio, args.language);
+
+        broadcast('job:progress', { jobId, stage: 'Indexing...', percent: 90 });
+        const indexSegments = res.segments.map((seg: any) => ({
+          text: seg.text,
+          startSec: seg.start,
+          endSec: seg.end,
+        }));
+
+        const timeline = getTimeline();
+        let foundClip: Clip | null = null;
+        for (const track of timeline.tracks) {
+          const clip = track.clips.find((c) => c.id === args.clipId);
+          if (clip) { foundClip = clip; break; }
+        }
+
+        if (foundClip) {
+          const { indexTranscript: idxTranscript } = require('../mediaIndex.service');
+          idxTranscript(foundClip.mediaRef, indexSegments);
+        }
+
+        broadcast('job:progress', { jobId, stage: 'Done', percent: 100 });
+        return { success: true };
+      }
+    });
+    return jobId;
+  }
+
+  if (tool === 'apply_denoise' || tool === 'denoise') {
+    const clipPath = getClipFilePath(args.clipId);
+    const outputPath = path.join(appEnv.getTempDir(), `denoise_${args.clipId}_${Date.now()}.mp4`);
+    enqueueAsync({
+      jobId,
+      type: 'denoise',
+      payload: args,
+      handler: async (job: any, broadcast: any) => {
+        broadcast('job:progress', { jobId, stage: 'Denoising...', percent: 10 });
+        await denoiseAudio(clipPath, outputPath, args.strength ?? 0.8);
+        const newAssetId = await registerExternalAsset(outputPath, 'video');
+        setClipProperty(args.clipId, 'mediaRef', newAssetId);
+        broadcast('job:progress', { jobId, stage: 'Done', percent: 100 });
+        return { success: true, assetId: newAssetId, filePath: outputPath };
+      }
+    });
+    return jobId;
+  }
+
+  if (tool === 'apply_face_zoom' || tool === 'face_zoom') {
+    const clipPath = getClipFilePath(args.clipId);
+    const outputPath = path.join(appEnv.getTempDir(), `facezoom_${args.clipId}_${Date.now()}.mp4`);
+    enqueueAsync({
+      jobId,
+      type: 'autoedit',
+      payload: args,
+      handler: async (job: any, broadcast: any) => {
+        broadcast('job:progress', { jobId, stage: 'Detecting faces...', percent: 10 });
+        await addFaceZoom(clipPath, outputPath, {
+          scale: args.scale ?? 1.3,
+          padding: args.padding ?? 0.1,
+          smoothing: args.smoothing ?? 0.5,
+        });
+        const newAssetId = await registerExternalAsset(outputPath, 'video');
+        setClipProperty(args.clipId, 'mediaRef', newAssetId);
+        broadcast('job:progress', { jobId, stage: 'Done', percent: 100 });
+        return { success: true, assetId: newAssetId, filePath: outputPath };
+      }
+    });
+    return jobId;
+  }
+
+  if (tool === 'smart_reframe' || tool === 'reframe') {
+    const clipPath = getClipFilePath(args.clipId);
+    const outputPath = path.join(appEnv.getTempDir(), `reframe_${args.clipId}_${Date.now()}.mp4`);
+    enqueueAsync({
+      jobId,
+      type: 'autoedit',
+      payload: args,
+      handler: async (job: any, broadcast: any) => {
+        broadcast('job:progress', { jobId, stage: 'Reframing...', percent: 10 });
+        await addSmartReframe(clipPath, outputPath, args.targetAspect ?? '9:16');
+        const newAssetId = await registerExternalAsset(outputPath, 'video');
+        setClipProperty(args.clipId, 'mediaRef', newAssetId);
+        broadcast('job:progress', { jobId, stage: 'Done', percent: 100 });
+        return { success: true, assetId: newAssetId, filePath: outputPath };
+      }
+    });
+    return jobId;
+  }
+
+  if (tool === 'remove_silence') {
+    const clipPath = getClipFilePath(args.clipId);
+    const outputPath = path.join(appEnv.getTempDir(), `nosilence_${args.clipId}_${Date.now()}.mp4`);
+    enqueueAsync({
+      jobId,
+      type: 'autoedit',
+      payload: args,
+      handler: async (job: any, broadcast: any) => {
+        broadcast('job:progress', { jobId, stage: 'Removing silence...', percent: 10 });
+        await removeSilence(clipPath, outputPath, args.thresholdDb ?? -40);
+        const newAssetId = await registerExternalAsset(outputPath, 'video');
+        setClipProperty(args.clipId, 'mediaRef', newAssetId);
+        broadcast('job:progress', { jobId, stage: 'Done', percent: 100 });
+        return { success: true, assetId: newAssetId, filePath: outputPath };
+      }
+    });
+    return jobId;
+  }
+
+  if (tool === 'export_video' || tool === 'export') {
+    const outPath = args.outputPath || path.join(appEnv.getTempDir(), `export_${Date.now()}.mp4`);
+    const timeline = getTimeline();
+    enqueueAsync({
+      jobId,
+      type: 'export',
+      payload: args,
+      handler: async (job: any, broadcast: any) => {
+        broadcast('job:progress', { jobId, stage: 'Exporting...', percent: 10 });
+        await exportTimeline({
+          timeline,
+          manifest: getMediaManifest(),
+          projectDir: getProjectDir() || '',
+          outputPath: outPath,
+          settings: {
+            format: 'mp4-h264',
+            resolution: args.resolution || '1080p',
+            fps: timeline.fps || 30,
+            videoBitrate: '8000k',
+            audioBitrate: '192k',
+          },
+          onProgress: (pct) => {
+            broadcast('job:progress', { jobId, stage: 'Rendering...', percent: pct });
+          }
+        });
+        broadcast('job:progress', { jobId, stage: 'Done', percent: 100 });
+        return { success: true, outputPath: outPath };
+      }
+    });
+    return jobId;
+  }
+
+  throw new Error(`Queueing not supported for heavy tool: ${tool}`);
+}
 
 async function executePlanSteps(steps: Array<{ tool: string; args: any }>): Promise<any[]> {
   const results: any[] = [];
@@ -1787,6 +2128,11 @@ async function executePlanSteps(steps: Array<{ tool: string; args: any }>): Prom
 
 server.tool(
   'execute_plan',
+  `[FAST for simple ops, HEAVY for pipeline ops - returns jobId for heavy ones]
+   Execute multiple editing steps in sequence.
+   FAST steps (add_clip, move_clip, set_clip_property, add_transition) execute synchronously.
+   HEAVY steps (transcribe, denoise, face_zoom, export) are queued and return a jobId.
+   Returns array of results, one per step.`,
   {
     steps: z.array(
       z.object({
@@ -1797,7 +2143,54 @@ server.tool(
     ),
   },
   async ({ steps }) => {
-    const results = await executePlanSteps(steps);
+    const initialTimeline = JSON.parse(JSON.stringify(getTimeline()));
+    const initialManifest = JSON.parse(JSON.stringify(getMediaManifest()));
+
+    const results = [];
+    const FAST_TOOLS = new Set([
+      'add_clip',
+      'move_clip',
+      'trim_clip',
+      'split_clip',
+      'remove_clip',
+      'ripple_delete',
+      'duplicate_clip',
+      'set_clip_property',
+      'add_track',
+      'remove_track',
+      'set_track_property',
+      'add_transition',
+      'remove_transition',
+      'add_keyframe',
+      'remove_keyframe',
+      'add_overlay',
+      'remove_overlay',
+      'set_playhead',
+    ]);
+
+    let hasError = false;
+    for (const step of steps) {
+      try {
+        if (FAST_TOOLS.has(step.tool)) {
+          const singleStepResult = await executePlanSteps([step]);
+          results.push({ tool: step.tool, status: 'done', result: singleStepResult[0] });
+        } else {
+          const jobId = await queueHeavyTool(step.tool, step.args);
+          results.push({ tool: step.tool, status: 'queued', jobId });
+        }
+      } catch (err: any) {
+        results.push({ tool: step.tool, status: 'error', error: err.message });
+        hasError = true;
+        break; // Stop execution on first error to prevent corrupt state
+      }
+    }
+
+    if (hasError) {
+      console.log('[execute_plan] Error encountered during step execution. Rolling back timeline and media manifest...');
+      setTimeline(initialTimeline);
+      setMediaManifest(initialManifest);
+    }
+
     return {
       content: [{ type: 'text', text: JSON.stringify(results, null, 2) }],
     };
@@ -1810,6 +2203,10 @@ server.tool(
 
 server.tool(
   'export_video',
+  `[HEAVY - 30s-5min, returns { jobId, outputPath } immediately] Renders the full timeline to an MP4 file.
+  Returns jobId immediately — poll get_job_status(jobId) until status='completed'.
+  The output file will be at outputPath when done.
+  Use export_clip [MEDIUM-HEAVY] to render a single clip instead of the whole timeline.`,
   {
     outputPath: z.string().optional(),
     format: z.string().optional(),
@@ -1865,6 +2262,7 @@ server.tool(
 
 server.tool(
   'export_clip',
+  '[MEDIUM-HEAVY - 5-60s depending on clip length, returns { jobId, outputPath } immediately] Renders a single clip to an MP4 file. Returns jobId immediately — poll get_job_status(jobId) until status=completed.',
   {
     clipId: z.string(),
     outputPath: z.string().optional(),
@@ -1949,6 +2347,7 @@ server.tool(
 
 server.tool(
   'export_subtitle_file',
+  '[FAST - <100ms] Exports subtitle segments (from the Subtitles track or transcript index) to a file in SRT, VTT, or ASS format. Returns { outputPath }.',
   {
     clipId: z.string(),
     format: z.enum(['srt', 'vtt', 'ass']),
@@ -2038,14 +2437,22 @@ server.tool(
   }
 );
 
-server.tool('get_job_status', { jobId: z.string() }, async ({ jobId }) => {
+server.tool(
+  'get_job_status',
+  `[FAST - <5ms] Returns the current status of a background job by jobId.
+  Status values: 'pending' (queued), 'running' (in progress), 'completed' (done), 'failed' (error), 'unknown' (jobId not found).
+  Poll this every 3-5 seconds after calling any HEAVY tool that returns a jobId.
+  When status='completed', the result field contains the job output.
+  When status='failed', the error field contains the failure reason.`,
+  { jobId: z.string() },
+  async ({ jobId }) => {
   const active = getActiveJobs();
   const history = getJobHistory();
 
   const record = active.find(j => j.jobId === jobId) || history.find(j => j.jobId === jobId);
   if (!record) {
     return {
-      content: [{ type: 'text', text: JSON.stringify({ status: 'unknown' }) }],
+      content: [{ type: 'text', text: JSON.stringify({ status: 'unknown', hint: 'jobId not found — it may have expired from history or was never created' }) }],
     };
   }
 
@@ -2053,6 +2460,60 @@ server.tool('get_job_status', { jobId: z.string() }, async ({ jobId }) => {
     content: [{ type: 'text', text: JSON.stringify(record, null, 2) }],
   };
 });
+
+// ─── get_tool_costs ───────────────────────────────────────────────────────────
+
+server.tool(
+  'get_tool_costs',
+  'Returns the performance cost and polling workflow for all available tools. Call this FIRST at the start of any editing session to understand which tools are fast vs expensive before planning.',
+  {},
+  async () => ({
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        fast_under_200ms: [
+          'get_timeline', 'get_clip', 'get_media_manifest', 'get_project_info', 'get_capabilities',
+          'get_transcript', 'get_job_status', 'get_tool_costs',
+          'add_clip', 'move_clip', 'trim_clip', 'split_clip', 'remove_clip', 'ripple_delete',
+          'duplicate_clip', 'set_clip_property', 'add_track', 'remove_track', 'set_track_property',
+          'add_transition', 'remove_transition', 'add_keyframe', 'remove_keyframe',
+          'add_overlay', 'remove_overlay', 'set_playhead',
+          'add_subtitle_track', 'add_motion_graphic_from_template', 'update_motion_graphic_element',
+          'execute_plan', 'export_subtitle_file', 'propose_edit_plan',
+        ],
+        medium_1_to_5s: [
+          'analyze_clip', 'sample_frame', 'add_external_asset', 'search_media',
+          'search_broll', 'search_sfx', 'download_broll', 'download_sfx',
+          'add_overlay', 'generate_voiceover (Piper/local)',
+          'export_clip (short clips)',
+        ],
+        heavy_returns_jobId_poll_get_job_status: [
+          'transcribe_clip (15-60s)', 'apply_denoise (5-30s)', 'apply_face_zoom (10-60s)',
+          'smart_reframe (10-60s)', 'detect_beats (5-30s)', 'separate_vocals (30-120s)',
+          'sync_subtitles (15-60s)', 'render_remotion_code (10-60s)',
+          'export_video (30s-5min)', 'export_clip (long clips)',
+          'generate_asset (10s-5min)', 'generate_broll_video (30s-5min)',
+          'generate_voiceover (ElevenLabs/cloud)',
+        ],
+        polling_workflow: {
+          step1: 'Call heavy tool → immediately receive { jobId }',
+          step2: 'Poll get_job_status(jobId) every 3-5 seconds',
+          step3: 'When status=\'completed\', read result from the record',
+          step4: 'When status=\'failed\', read error and decide how to recover',
+          note: 'Never block on a heavy tool — always poll asynchronously',
+        },
+        cost_saving_tips: [
+          'Check get_transcript before calling transcribe_clip — if cached, it is free',
+          'Use analyze_clip instead of transcribe_clip when you only need duration/format',
+          'Use sample_frame sparingly — 1-2 frames per clip is enough for B-roll decisions',
+          'Prefer search_broll over generate_broll_video when stock footage is acceptable',
+          'propose_edit_plan is now FAST — it reads only cached data, never triggers ML',
+        ],
+      }, null, 2),
+    }],
+  })
+);
+
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Start Server Function

@@ -85,11 +85,27 @@ export function extractAudio(videoPath: string, outputPath: string): Promise<voi
     const isWav = outputPath.toLowerCase().endsWith('.wav');
     const ff = ffmpeg(videoPath).noVideo();
     if (isWav) {
-      ff.audioCodec('pcm_s16le');
+      ff.audioCodec('pcm_s16le')
+        .audioChannels(1)
+        .audioFrequency(16000);
     } else {
       ff.audioCodec('aac');
     }
     ff.output(outputPath)
+      .on('end', () => resolve())
+      .on('error', (err) => reject(err))
+      .run();
+  });
+}
+
+export function compressToMp3(inputPath: string, outputPath: string, bitrateKbps: number = 64): Promise<void> {
+  return new Promise((resolve, reject) => {
+    ffmpeg(inputPath)
+      .noVideo()
+      .audioCodec('libmp3lame')
+      .audioChannels(1)
+      .audioBitrate(bitrateKbps)
+      .output(outputPath)
       .on('end', () => resolve())
       .on('error', (err) => reject(err))
       .run();
@@ -186,32 +202,62 @@ export function generateWaveformData(filePath: string): Promise<number[]> {
 }
 
 export function extractThumbnails(filePath: string, frameNumbers: number[], outputDir: string, onProgress?: (pct: number) => void): Promise<string[]> {
-  return new Promise(async (resolve, reject) => {
-    const outputPaths: string[] = [];
-    try {
-      for (let i = 0; i < frameNumbers.length; i++) {
-        const frameNum = frameNumbers[i];
-        const outputPath = path.join(outputDir, `thumb_frame_${frameNum}.jpg`);
-        await new Promise<void>((resolveFrame, rejectFrame) => {
-          ffmpeg(filePath)
-            .videoFilters(`select=eq(n\\,${frameNum})`)
-            .frames(1)
-            .output(outputPath)
-            .on('end', () => {
-              outputPaths.push(outputPath);
-              if (onProgress) {
-                onProgress(Math.round(((i + 1) / frameNumbers.length) * 100));
-              }
-              resolveFrame();
-            })
-            .on('error', (err) => rejectFrame(err))
-            .run();
-        });
-      }
-      resolve(outputPaths);
-    } catch (err) {
-      reject(err);
+  if (!frameNumbers || frameNumbers.length === 0) {
+    return Promise.resolve([]);
+  }
+
+  return new Promise((resolve, reject) => {
+    const outputPaths = frameNumbers.map(f => path.join(outputDir, `thumb_frame_${f}.jpg`));
+    
+    if (!fs.existsSync(outputDir)) {
+      fs.mkdirSync(outputDir, { recursive: true });
     }
+
+    const tempDir = path.join(outputDir, `temp_thumbs_${Date.now()}`);
+    fs.mkdirSync(tempDir, { recursive: true });
+
+    const selectExpr = frameNumbers.map(f => `eq(n\\,${f})`).join('+');
+    const tempOutputPathPattern = path.join(tempDir, 'img_%03d.jpg');
+
+    ffmpeg(filePath)
+      .videoFilters(`select='${selectExpr}',scale=320:-1`)
+      .outputOptions('-vsync vfr')
+      .output(tempOutputPathPattern)
+      .on('progress', (progress) => {
+        if (onProgress && progress.percent) {
+          onProgress(Math.round(progress.percent));
+        }
+      })
+      .on('end', async () => {
+        try {
+          for (let i = 0; i < frameNumbers.length; i++) {
+            const f = frameNumbers[i];
+            const numStr = String(i + 1).padStart(3, '0');
+            const imgPath = path.join(tempDir, `img_${numStr}.jpg`);
+            const targetPath = outputPaths[i];
+            
+            if (fs.existsSync(imgPath)) {
+              await fs.promises.rename(imgPath, targetPath);
+            } else {
+              console.warn(`[ffmpeg.service:extractThumbnails] Frame ${f} not generated at ${imgPath}`);
+            }
+          }
+          await fs.promises.rm(tempDir, { recursive: true, force: true });
+          resolve(outputPaths);
+        } catch (err) {
+          try {
+            await fs.promises.rm(tempDir, { recursive: true, force: true });
+          } catch {}
+          reject(err);
+        }
+      })
+      .on('error', async (err) => {
+        try {
+          await fs.promises.rm(tempDir, { recursive: true, force: true });
+        } catch {}
+        reject(err);
+      })
+      .run();
   });
 }
 
@@ -250,5 +296,77 @@ export function mergeClips(inputPaths: string[], outputPath: string, onProgress?
         })
         .run();
     });
+  });
+}
+
+export async function cutRange(input: string, output: string, startSec: number, endSec: number): Promise<void> {
+  const info = await probeVideo(input);
+  const totalDuration = info.duration;
+  const hasAudio = info.hasAudio;
+
+  if (startSec <= 0.05 && endSec >= totalDuration - 0.05) {
+    await fs.promises.copyFile(input, output);
+    return;
+  }
+
+  return new Promise((resolve, reject) => {
+    let ff = ffmpeg(input);
+    
+    if (startSec <= 0.05) {
+      ff.setStartTime(endSec)
+        .videoCodec('libx264')
+        .audioCodec('aac')
+        .outputOptions('-preset superfast')
+        .output(output)
+        .on('end', () => resolve())
+        .on('error', (err) => reject(err))
+        .run();
+      return;
+    }
+
+    if (endSec >= totalDuration - 0.05) {
+      ff.setStartTime(0)
+        .setDuration(startSec)
+        .videoCodec('libx264')
+        .audioCodec('aac')
+        .outputOptions('-preset superfast')
+        .output(output)
+        .on('end', () => resolve())
+        .on('error', (err) => reject(err))
+        .run();
+      return;
+    }
+
+    let filterComplex = `[0:v]trim=end=${startSec.toFixed(4)},setpts=PTS-STARTPTS[v0];`;
+    if (hasAudio) {
+      filterComplex += `[0:a]atrim=end=${startSec.toFixed(4)},asetpts=PTS-STARTPTS[a0];`;
+    }
+    filterComplex += `[0:v]trim=start=${endSec.toFixed(4)},setpts=PTS-STARTPTS[v1];`;
+    if (hasAudio) {
+      filterComplex += `[0:a]atrim=start=${endSec.toFixed(4)},asetpts=PTS-STARTPTS[a1];`;
+    }
+
+    const videoInputs = '[v0][v1]';
+    const audioInputs = hasAudio ? '[a0][a1]' : '';
+    const audioConcatFlag = hasAudio ? ':a=1' : ':a=0';
+    const audioOutputLabel = hasAudio ? '[outa]' : '';
+
+    filterComplex += `${videoInputs}${audioInputs}concat=n=2:v=1${audioConcatFlag}[outv]${audioOutputLabel}`;
+
+    let command = ffmpeg(input)
+      .complexFilter(filterComplex)
+      .outputOptions('-map [outv]');
+
+    if (hasAudio) {
+      command = command.outputOptions('-map [outa]');
+    }
+
+    command.videoCodec('libx264')
+      .audioCodec('aac')
+      .outputOptions('-preset superfast')
+      .output(output)
+      .on('end', () => resolve())
+      .on('error', (err) => reject(err))
+      .run();
   });
 }

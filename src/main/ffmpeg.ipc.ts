@@ -11,7 +11,7 @@ import {
   mergeClips,
   getAtempoFilter
 } from './services/ffmpeg.service';
-import { enqueue } from './services/exportQueue.service';
+import { enqueueAsync } from './services/exportQueue.service';
 
 export function registerFFmpegHandlers() {
   // ffmpeg:probe
@@ -51,7 +51,7 @@ export function registerFFmpegHandlers() {
   // ffmpeg:speed (long-running, enqueued)
   ipcMain.handle('ffmpeg:speed', async (event, { input, output, speed }) => {
     const jobId = `speed-${Math.random().toString(36).substring(2, 9)}`;
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'autoedit',
       payload: { input, output, speed },
@@ -87,7 +87,7 @@ export function registerFFmpegHandlers() {
   // ffmpeg:extractKeyframes (long-running, enqueued)
   ipcMain.handle('ffmpeg:extractKeyframes', async (event, { videoPath, outputDir }) => {
     const jobId = `keyframes-${Math.random().toString(36).substring(2, 9)}`;
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'autoedit',
       payload: { videoPath, outputDir },
@@ -102,7 +102,7 @@ export function registerFFmpegHandlers() {
   // ffmpeg:thumbnails (long-running, enqueued)
   ipcMain.handle('ffmpeg:thumbnails', async (event, { filePath, frameNumbers, outputDir }) => {
     const jobId = `thumbnails-${Math.random().toString(36).substring(2, 9)}`;
-    return enqueue({
+    return enqueueAsync({
       jobId,
       type: 'autoedit',
       payload: { filePath, frameNumbers, outputDir },

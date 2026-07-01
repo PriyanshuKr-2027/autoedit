@@ -380,7 +380,7 @@ function AIProvidersTab() {
             <option value="auto">Auto — use fastest available provider</option>
             <option value="anthropic">Claude (Anthropic)</option>
             <option value="groq">Groq (Llama 3.3 70b)</option>
-            <option value="cerebras">Cerebras (Llama fallback)</option>
+            <option value="cerebras">Cerebras (GPT-OSS 120b)</option>
             <option value="zenmux">Zenmux (Qwen 3 Max)</option>
           </select>
           <p className="text-[9px] text-zinc-600 italic">

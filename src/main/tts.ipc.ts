@@ -1,5 +1,5 @@
 import { ipcMain } from 'electron';
-import { enqueue } from './services/exportQueue.service';
+import { enqueueAsync } from './services/exportQueue.service';
 import * as ttsService from './services/tts.service';
 
 export function registerTtsHandlers() {
@@ -12,7 +12,8 @@ export function registerTtsHandlers() {
     opts?: { stability?: number; similarityBoost?: number; rate?: number };
   }) => {
     const jobId = `tts-${Math.random().toString(36).substring(2, 9)}`;
-    return enqueue({
+    // Return jobId IMMEDIATELY — TTS synthesis runs in the background queue
+    return enqueueAsync({
       jobId,
       type: 'tts',
       payload: params,

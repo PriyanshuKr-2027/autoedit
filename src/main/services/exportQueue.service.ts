@@ -72,6 +72,61 @@ export function getQueueSnapshot(): {
 
 // ─── Enqueue ─────────────────────────────────────────────────────────────────
 
+/**
+ * Fire-and-forget enqueue: registers the job, starts it on the queue,
+ * and returns { jobId } IMMEDIATELY without blocking the caller.
+ * Progress / completion events are broadcast via `job:progress`, `job:completed`, `job:failed`.
+ */
+export function enqueueAsync(job: ExportJob): { jobId: string } {
+  const record: JobRecord = {
+    jobId: job.jobId,
+    type: job.type,
+    status: 'pending',
+    percent: 0,
+  };
+  jobHistory.unshift(record);
+  if (jobHistory.length > MAX_HISTORY) jobHistory.pop();
+
+  broadcast('job:queued', { jobId: job.jobId, type: job.type });
+
+  // Intentionally NOT awaited — fire into the queue and return immediately
+  queue.add(async () => {
+    record.status = 'running';
+    record.startedAt = Date.now();
+    activeJobs.set(job.jobId, record);
+    broadcast('job:started', { jobId: job.jobId });
+    try {
+      const result = await job.handler(job, (event, data) => {
+        if (event === 'job:progress') {
+          const d = data as any;
+          record.stage = d.stage;
+          record.percent = d.percent ?? d.pct;
+          activeJobs.set(job.jobId, record);
+        }
+        broadcast(event, data);
+      });
+      record.status = 'completed';
+      record.completedAt = Date.now();
+      record.durationMs = record.completedAt - (record.startedAt ?? record.completedAt);
+      record.percent = 100;
+      upsertHistory(record);
+      activeJobs.delete(job.jobId);
+      broadcast('job:completed', { jobId: job.jobId, result });
+    } catch (err: any) {
+      record.status = 'failed';
+      record.completedAt = Date.now();
+      record.durationMs = record.completedAt - (record.startedAt ?? record.completedAt);
+      record.error = err.message;
+      upsertHistory(record);
+      activeJobs.delete(job.jobId);
+      broadcast('job:failed', { jobId: job.jobId, error: err.message });
+    }
+  }).catch(() => { /* errors surfaced via job:failed broadcast */ });
+
+  return { jobId: job.jobId };
+}
+
+
 export function enqueue(job: ExportJob): Promise<unknown> {
   const record: JobRecord = {
     jobId: job.jobId,

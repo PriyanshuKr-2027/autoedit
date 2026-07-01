@@ -27,7 +27,12 @@ const injectFont = (family: string, filePath: string) => {
 
 import { Check, AlertCircle, Info } from 'lucide-react';
 
+import { useTimelineSync } from './hooks/useTimelineSync';
+
 export default function App() {
+  // Attach timeline sync hook
+  useTimelineSync();
+
   // Attach global keyboard shortcuts hook
   useGlobalShortcuts();
 

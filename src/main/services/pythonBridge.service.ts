@@ -1,105 +1,189 @@
-import { spawn } from 'node:child_process';
-import * as path from 'node:path';
+import { ChildProcess, spawn } from 'node:child_process';
+import path from 'node:path';
 import { appEnv } from './appEnv.service';
 
-export interface PythonRunOptions {
-  script: string;          // filename or path to python file
-  args?: string[];         // CLI args
-  stdinData?: string;      // optional JSON string to pipe to stdin
-  timeoutMs?: number;      // default 120000 (2 mins)
-  onProgress?: (data: string) => void;  // called with each stderr line (for progress parsing)
-  signal?: AbortSignal;    // optional abort signal to cancel execution
-}
+const PYTHON_PORT = 5001;
+const PYTHON_BASE = `http://127.0.0.1:${PYTHON_PORT}`;
 
-export async function runPython(opts: PythonRunOptions): Promise<unknown> {
-  const pythonBin = appEnv.getPythonBin();
-  const scriptPath = path.join(appEnv.getScriptDir(), opts.script);
-  const args = [scriptPath, ...(opts.args ?? [])];
-  
-  return new Promise((resolve, reject) => {
-    if (opts.signal?.aborted) {
-      return reject(new Error('Aborted'));
-    }
+let pythonServerProcess: ChildProcess | null = null;
+let serverReady = false;
+let serverStartupPromise: Promise<void> | null = null;
 
-    const proc = spawn(pythonBin, args, {
+export function startPythonServer(): Promise<void> {
+  if (serverStartupPromise) {
+    return serverStartupPromise;
+  }
+
+  serverStartupPromise = (async () => {
+    const pythonBin = appEnv.getPythonBin();
+    const scriptPath = path.join(appEnv.getScriptDir(), 'clipai_server.py');
+    
+    pythonServerProcess = spawn(pythonBin, [scriptPath], {
       env: {
         ...process.env,
-        PYTHONUNBUFFERED: '1',
+        CLIPAI_PYTHON_PORT: String(PYTHON_PORT),
         CLIPAI_MODELS_DIR: appEnv.getModelsDir(),
         CLIPAI_TEMP_DIR: appEnv.getTempDir(),
+        PYTHONUNBUFFERED: '1',
         HF_HOME: appEnv.getModelsDir(),
         MODELSCOPE_CACHE: appEnv.getModelsDir(),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    
+    pythonServerProcess.stdout?.on('data', (d) => {
+      const line = d.toString();
+      process.stdout.write(`[Python] ${line}`);
+      if (line.includes('Starting on port')) {
+        serverReady = true;
       }
     });
+    
+    pythonServerProcess.stderr?.on('data', (d) => {
+      process.stderr.write(`[Python ERR] ${d}`);
+    });
 
-    // Write stdin if provided
-    if (opts.stdinData) {
-      if (proc.stdin) {
-        proc.stdin.write(opts.stdinData);
-        proc.stdin.end();
-      }
-    }
+    pythonServerProcess.on('exit', (code, signal) => {
+      console.warn(`[pythonBridge] Python server process exited. code=${code}, signal=${signal}`);
+      serverReady = false;
+      serverStartupPromise = null;
+      pythonServerProcess = null;
+    });
 
-    let stdout = '';
-    let stderr = '';
+    pythonServerProcess.on('error', (err) => {
+      console.error('[pythonBridge] Python server process error:', err);
+    });
+    
+    // Wait for server to be ready (max 30s)
+    await waitForPythonServer(30000);
+    console.log('[pythonBridge] Server ready at', PYTHON_BASE);
+  })();
 
-    if (proc.stdout) {
-      proc.stdout.on('data', (chunk) => { stdout += chunk.toString(); });
-    }
-    if (proc.stderr) {
-      proc.stderr.on('data', (chunk) => {
-        const line = chunk.toString();
-        stderr += line;
-        // Parse progress lines: if line matches "PROGRESS:NN" emit to onProgress
-        const progressMatch = line.match(/PROGRESS:(\d+)/);
-        if (progressMatch && opts.onProgress) {
-          opts.onProgress(progressMatch[1]);
-        }
-      });
-    }
+  return serverStartupPromise;
+}
 
-    const abortHandler = () => {
-      proc.kill('SIGKILL');
-      clearTimeout(timeout);
-      reject(new Error('Aborted'));
-    };
-
-    if (opts.signal) {
-      opts.signal.addEventListener('abort', abortHandler);
-    }
-
-    const cleanup = () => {
-      clearTimeout(timeout);
-      if (opts.signal) {
-        opts.signal.removeEventListener('abort', abortHandler);
-      }
-    };
-
-    const timeout = setTimeout(() => {
-      proc.kill('SIGKILL');
-      cleanup();
-      reject(new Error(`Python script ${opts.script} timed out after ${opts.timeoutMs ?? 120000}ms`));
-    }, opts.timeoutMs ?? 120000);
-
-    proc.on('close', (code) => {
-      cleanup();
-      if (code !== 0) {
-        reject(new Error(`${opts.script} exited with code ${code}. stderr: ${stderr.slice(-500)}`));
+async function waitForPythonServer(timeoutMs: number): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(`${PYTHON_BASE}/health`, { signal: AbortSignal.timeout(1000) });
+      if (res.ok) {
+        serverReady = true;
         return;
       }
-      try {
-        // Find the last valid JSON object in stdout (scripts may print progress lines before the result)
-        const jsonMatch = stdout.match(/(\{[\s\S]*\}|\[[\s\S]*\])(?=[^{}\[\]]*$)/);
-        if (!jsonMatch) throw new Error('No JSON found in output');
-        resolve(JSON.parse(jsonMatch[0]));
-      } catch (e) {
-        reject(new Error(`Failed to parse Python output as JSON: ${stdout.slice(-200)}`));
-      }
-    });
+    } catch {
+      // Ignore connection errors during startup
+    }
+    await new Promise(r => setTimeout(r, 500));
+  }
+  throw new Error('Python server failed to start within 30 seconds');
+}
 
-    proc.on('error', (err) => {
-      cleanup();
-      reject(new Error(`Failed to spawn Python: ${err.message}. Is Python installed?`));
+let _restartAttempts = 0;
+const MAX_RESTART_ATTEMPTS = 3;
+
+async function ensurePythonServer(): Promise<void> {
+  if (serverReady) return;
+  if (_restartAttempts >= MAX_RESTART_ATTEMPTS) {
+    throw new Error('Python server failed to restart after 3 attempts');
+  }
+  _restartAttempts++;
+  console.log(`[pythonBridge] Attempting to restart Python server (Attempt ${_restartAttempts}/${MAX_RESTART_ATTEMPTS})...`);
+  serverReady = false;
+  serverStartupPromise = null; // Clear startup promise to allow respawn
+  await startPythonServer();
+}
+
+async function _callPythonInternal<T = unknown>(
+  endpoint: string,
+  body: Record<string, unknown> = {},
+  timeoutMs = 120000,
+  signal?: AbortSignal,
+): Promise<T> {
+  // Wait for the server to be fully ready before proceeding
+  if (serverStartupPromise) {
+    await serverStartupPromise;
+  }
+  
+  if (!serverReady) {
+    throw new Error('Python server not ready. Was startPythonServer() called?');
+  }
+  
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  
+  const onAbort = () => {
+    controller.abort();
+  };
+  
+  if (signal) {
+    if (signal.aborted) {
+      clearTimeout(timeout);
+      throw new Error('Aborted');
+    }
+    signal.addEventListener('abort', onAbort);
+  }
+  
+  try {
+    const res = await fetch(`${PYTHON_BASE}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
     });
-  });
+    
+    const data = await res.json() as any;
+    if (!res.ok || (data && data.error)) {
+      throw new Error(data?.error ?? `Python server error: ${res.status}`);
+    }
+    return data as T;
+  } finally {
+    clearTimeout(timeout);
+    if (signal) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+}
+
+export async function callPython<T = unknown>(
+  endpoint: string,
+  body: Record<string, unknown> = {},
+  timeoutMs = 120000,
+  signal?: AbortSignal,
+): Promise<T> {
+  try {
+    await ensurePythonServer();
+    const result = await _callPythonInternal<T>(endpoint, body, timeoutMs, signal);
+    // Reset restart attempts on a successful call
+    _restartAttempts = 0;
+    return result;
+  } catch (err: any) {
+    const isConnErr = err.message.includes('ECONNREFUSED') || 
+                      err.message.includes('fetch failed') ||
+                      err.message.includes('request to http') ||
+                      err.message.includes('socket hang up');
+                      
+    if (isConnErr) {
+      console.warn(`[pythonBridge] Connection to Python server failed on ${endpoint}. Attempting auto-restart...`, err.message);
+      serverReady = false;
+      try {
+        await ensurePythonServer();
+        const result = await _callPythonInternal<T>(endpoint, body, timeoutMs, signal);
+        _restartAttempts = 0;
+        return result;
+      } catch (retryErr: any) {
+        throw new Error(`Python server call failed after auto-restart: ${retryErr.message}`);
+      }
+    }
+    throw err;
+  }
+}
+
+export function stopPythonServer(): void {
+  if (pythonServerProcess) {
+    pythonServerProcess.kill();
+    pythonServerProcess = null;
+  }
+  serverReady = false;
+  serverStartupPromise = null;
 }

@@ -3,7 +3,7 @@
 // Takes a context object from editPlanContext.buildEditPlanContext() and asks
 // the LLM Director to produce a structured, executable editing plan.
 //
-// LLM chain: Groq (llama-3.3-70b-versatile) → Cerebras fallback (Phase 23).
+// LLM chain: Groq (llama-3.3-70b-versatile) → Cerebras fallback (gpt-oss-120b).
 // The plan is pure JSON — no side effects, no file writes, no ffmpeg calls.
 // Downstream route handlers are responsible for persisting and executing it.
 

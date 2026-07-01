@@ -578,7 +578,11 @@ export default function InspectorTabs({ activeTab, setActiveTab }: InspectorTabs
     }
     setStatus('running');
     try {
-      const result = await apiCall(inputPath);
+      const res = await apiCall(inputPath);
+      if (!res?.jobId) {
+        throw new Error('Failed to start effect job (no jobId returned)');
+      }
+      const result = await (window as any).api.awaitJob(res.jobId);
       if (result?.outputPath) {
         await importOutputAsset(result.outputPath);
       }

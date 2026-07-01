@@ -1,4 +1,4 @@
-import { runPython } from './pythonBridge.service';
+import { callPython } from './pythonBridge.service';
 
 export interface BeatDetectionResult {
   bpm: number;
@@ -14,10 +14,9 @@ export interface VocalSeparationResult {
  * Detects beats in an audio file using Librosa.
  */
 export async function detectBeats(audioPath: string): Promise<BeatDetectionResult> {
-  const result = await runPython({
-    script: 'librosa_beats.py',
-    args: [audioPath]
-  }) as { bpm: number; beats: number[] };
+  const result = await callPython<{ bpm: number; beats: number[] }>('/detect-beats', {
+    audioPath
+  });
 
   return {
     bpm: result.bpm,
@@ -33,19 +32,19 @@ export async function separateVocals(
   outputDir: string,
   onProgress?: (pct: number) => void
 ): Promise<VocalSeparationResult> {
-  const result = await runPython({
-    script: 'demucs_separate.py',
-    args: [audioPath, outputDir],
-    timeoutMs: 300000,
-    onProgress: (data: string) => {
-      if (onProgress) {
-        const pct = parseInt(data, 10);
-        if (!isNaN(pct)) {
-          onProgress(pct);
-        }
-      }
-    }
-  }) as { vocalsPath: string; instrumentalPath: string };
+  // Over HTTP, progress is not streamed in real-time, but we call the route directly.
+  if (onProgress) {
+    onProgress(0);
+  }
+  
+  const result = await callPython<{ vocalsPath: string; instrumentalPath: string }>('/separate-vocals', {
+    audioPath,
+    outputDir
+  }, 300000);
+
+  if (onProgress) {
+    onProgress(100);
+  }
 
   return {
     vocals: result.vocalsPath,
@@ -61,9 +60,9 @@ export async function duckAudio(
   speechPath: string,
   outputPath: string
 ): Promise<void> {
-  // audio_duck.py <speechAudioPath> <musicAudioPath> <outputPath>
-  await runPython({
-    script: 'audio_duck.py',
-    args: [speechPath, musicPath, outputPath]
+  await callPython('/audio-duck', {
+    speechPath,
+    musicPath,
+    outputPath
   });
 }

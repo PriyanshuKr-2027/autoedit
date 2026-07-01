@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('api', {
   projectOpen: () => ipcRenderer.invoke('project:open'),
   projectImportMedia: (paths: string[]) => ipcRenderer.invoke('project:importMedia', paths),
   projectResolveMediaPath: (assetId: string, manifest: any, projectDir: string) => ipcRenderer.invoke('project:resolveMediaPath', { assetId, manifest, projectDir }),
+  syncManifest: (manifest: any) => ipcRenderer.invoke('project:syncManifest', manifest),
+  syncProjectDir: (projectDir: string | null) => ipcRenderer.invoke('project:syncProjectDir', projectDir),
   // Legacy / convenience aliases
   importMedia: (filePaths: string[]) => ipcRenderer.invoke('project:importMedia', filePaths),
   resolveMediaPath: (assetId: string, manifest?: any, projectDir?: string) => ipcRenderer.invoke('project:resolveMediaPath', { assetId, manifest, projectDir }),
@@ -157,19 +159,66 @@ contextBridge.exposeInMainWorld('api', {
       ipcRenderer.removeListener('job:progress', handler);
     };
   },
+  awaitJob: (jobId: string) => {
+    return new Promise((resolve, reject) => {
+      const onCompleted = (_event: any, data: any) => {
+        if (data.jobId === jobId) {
+          cleanup();
+          resolve(data.result);
+        }
+      };
+
+      const onFailed = (_event: any, data: any) => {
+        if (data.jobId === jobId) {
+          cleanup();
+          reject(new Error(data.error || 'Job failed'));
+        }
+      };
+
+      const cleanup = () => {
+        ipcRenderer.removeListener('job:completed', onCompleted);
+        ipcRenderer.removeListener('job:failed', onFailed);
+      };
+
+      ipcRenderer.on('job:completed', onCompleted);
+      ipcRenderer.on('job:failed', onFailed);
+    });
+  },
+
   
-  // Timeline sync (MCP → renderer)
-  syncTimeline: (timeline: any) => ipcRenderer.send('timeline:sync', timeline),
-  syncManifest: (manifest: any) => ipcRenderer.send('manifest:sync', manifest),
-  syncProjectDir: (projectDir: string | null) => ipcRenderer.send('projectDir:sync', projectDir),
+  // Timeline Synchronization
+  setTimeline: (timeline: any) => ipcRenderer.invoke('timeline:set', { timeline }),
   addTrack: (type: 'video' | 'audio', name?: string) => ipcRenderer.invoke('timeline:addTrack', { type, name }),
-  onTimelineUpdated: (cb: (timeline: any) => void) => {
-    const handler = (_e: any, t: any) => cb(t);
+  removeTrack: (trackId: string) => ipcRenderer.invoke('timeline:removeTrack', { trackId }),
+  reorderTrack: (trackId: string, newIndex: number) => ipcRenderer.invoke('timeline:reorderTrack', { trackId, newIndex }),
+  groupSelectedTracks: (trackIds: string[]) => ipcRenderer.invoke('timeline:groupSelectedTracks', { trackIds }),
+  addClip: (trackId: string, clip: any) => ipcRenderer.invoke('timeline:addClip', { trackId, clip }),
+  removeClip: (clipId: string) => ipcRenderer.invoke('timeline:removeClip', { clipId }),
+  moveClip: (clipId: string, newStartFrame: number, newTrackId?: string) => ipcRenderer.invoke('timeline:moveClip', { clipId, newStartFrame, newTrackId }),
+  trimClip: (clipId: string, edge: 'start' | 'end', newFrame: number) => ipcRenderer.invoke('timeline:trimClip', { clipId, edge, newFrame }),
+  splitClip: (clipId: string, atFrame: number) => ipcRenderer.invoke('timeline:splitClip', { clipId, atFrame }),
+  rippleDelete: (clipId: string) => ipcRenderer.invoke('timeline:rippleDelete', { clipId }),
+  setClipProperty: (clipId: string, property: string, value: any) => ipcRenderer.invoke('timeline:setClipProperty', { clipId, property, value }),
+  setTrackProperty: (trackId: string, property: string, value: any) => ipcRenderer.invoke('timeline:setTrackProperty', { trackId, property, value }),
+  addTransition: (transition: any) => ipcRenderer.invoke('timeline:addTransition', { transition }),
+  removeTransition: (transitionId: string) => ipcRenderer.invoke('timeline:removeTransition', { transitionId }),
+  addKeyframe: (clipId: string, property: string, frame: number, value: any, interpolation?: string) => ipcRenderer.invoke('timeline:addKeyframe', { clipId, property, frame, value, interpolation }),
+  removeKeyframe: (clipId: string, property: string, frameIndex: number) => ipcRenderer.invoke('timeline:removeKeyframe', { clipId, property, frameIndex }),
+  addOverlay: (clipId: string, overlay: any) => ipcRenderer.invoke('timeline:addOverlay', { clipId, overlay }),
+  removeOverlay: (clipId: string, overlayId: string) => ipcRenderer.invoke('timeline:removeOverlay', { clipId, overlayId }),
+  onTimelineUpdated: (cb: (data: { timeline: any; transitions: any[] }) => void) => {
+    const handler = (_e: any, d: any) => cb(d);
     ipcRenderer.on('timeline:updated', handler);
     return () => {
       ipcRenderer.removeListener('timeline:updated', handler);
     };
   },
+  timelineSync: () => ipcRenderer.invoke('timeline:sync'),
+  timelinePushUpdate: (timeline: any, transitions?: any[]) =>
+    ipcRenderer.invoke('timeline:pushUpdate', { timeline, transitions }),
+  timelineUndo: () => ipcRenderer.invoke('timeline:undo'),
+  timelineRedo: () => ipcRenderer.invoke('timeline:redo'),
+  timelinePushUndoSnapshot: () => ipcRenderer.invoke('timeline:pushUndoSnapshot'),
 
   // Captions
   captionsBurn: (params: { videoPath: string; outputPath?: string; segments: any[]; style: string }) =>

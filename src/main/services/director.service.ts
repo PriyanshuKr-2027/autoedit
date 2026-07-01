@@ -5,8 +5,9 @@ import { appEnv } from './appEnv.service';
 import * as ffmpegService from './ffmpeg.service';
 import * as transcriptionService from './transcription.service';
 import * as musicService from './music.service';
-import { runPython } from './pythonBridge.service';
+import { callPython } from './pythonBridge.service';
 import { llmComplete } from './llmRouter.service';
+import * as contextCompressor from './contextCompressor.service';
 
 export interface SpeakerSegment {
   start: number;
@@ -41,6 +42,7 @@ export interface EditPlanContext {
   visualCaptions: VisualCaption[];
   videoDuration: number;
   videoPath: string;
+  timeline?: any;
 }
 
 export interface EditAction {
@@ -121,6 +123,21 @@ export function validateAction(action: any): boolean {
 
 export async function collectContext(videoPath: string, opts: any = {}): Promise<EditPlanContext> {
   const vid = videoIdFor(videoPath);
+  const cacheFile = path.join(appEnv.getTempDir(), `${vid}_context.json`);
+
+  if (!opts.forceRefresh && fs.existsSync(cacheFile)) {
+    try {
+      console.log(`[director.service] Context cache hit for ${videoPath}`);
+      const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf-8'));
+      cached.videoPath = videoPath;
+      return cached;
+    } catch (err: any) {
+      console.warn(`[director.service] Failed to read context cache: ${err.message}`);
+    }
+  }
+
+  console.log(`[director.service] Context cache miss. Processing signals for ${videoPath}`);
+
   const tempDir = path.join(appEnv.getTempDir(), `director_${vid}`);
   if (!fs.existsSync(tempDir)) {
     fs.mkdirSync(tempDir, { recursive: true });
@@ -139,11 +156,11 @@ export async function collectContext(videoPath: string, opts: any = {}): Promise
   const results = await Promise.allSettled([
     withTimeout(transcriptionService.transcribe(audioPath), 45000, 'transcription'),
     withTimeout(ffmpegService.extractKeyframes(videoPath, tempDir), 60000, 'keyframe extraction'),
-    withTimeout(runPython({ script: 'pyannote_diarize.py', args: [audioPath], signal: opts.signal }), 60000, 'speaker diarization'),
+    withTimeout(callPython('/diarize', { audioPath }, 60000, opts.signal), 60000, 'speaker diarization'),
     withTimeout(musicService.detectBeats(audioPath), 60000, 'beat detection'),
-    withTimeout(runPython({ script: 'detect_silence.py', args: [audioPath], signal: opts.signal }), 60000, 'silence detection'),
-    withTimeout(runPython({ script: 'emotion2vec_score.py', args: [audioPath], signal: opts.signal }), 60000, 'emotion scoring'),
-    withTimeout(runPython({ script: 'florence_tag.py', args: [videoPath], signal: opts.signal }), 60000, 'visual tagging')
+    withTimeout(callPython('/detect-silence', { audioPath }, 60000, opts.signal), 60000, 'silence detection'),
+    withTimeout(callPython('/emotion-score', { audioPath }, 60000, opts.signal), 60000, 'emotion scoring'),
+    withTimeout(callPython('/florence-tag', { assetPath: videoPath }, 60000, opts.signal), 60000, 'visual tagging')
   ]);
 
   const words = (results[0].status === 'fulfilled' && results[0].value) ? (results[0].value as any).words : [];
@@ -171,7 +188,7 @@ export async function collectContext(videoPath: string, opts: any = {}): Promise
   const visualCaptionsData = (results[6].status === 'fulfilled' && results[6].value) ? (results[6].value as any) : null;
   const visualCaptions: VisualCaption[] = visualCaptionsData?.visualCaptions || (Array.isArray(visualCaptionsData) ? visualCaptionsData : []);
 
-  return {
+  const context: EditPlanContext = {
     words,
     scenes,
     speakers,
@@ -182,12 +199,45 @@ export async function collectContext(videoPath: string, opts: any = {}): Promise
     videoDuration,
     videoPath
   };
+
+  try {
+    fs.writeFileSync(cacheFile, JSON.stringify(context, null, 2), 'utf-8');
+    console.log(`[director.service] Context cached to ${cacheFile}`);
+  } catch (err: any) {
+    console.warn(`[director.service] Failed to cache context: ${err.message}`);
+  }
+
+  return context;
 }
 
 function getAvailableActionsText() {
   return Object.entries(EDIT_ACTIONS).map(([actionName, def]) => {
     return `- ${actionName}: ${JSON.stringify(def.params)} — ${def.description}`;
   }).join('\n');
+}
+
+export function buildDirectorPrompt(context: EditPlanContext, instruction: string, mode: 'full' | 'scoped'): string {
+  const compressedTimeline = context.timeline
+    ? contextCompressor.compressTimeline(context.timeline, 'summary')
+    : null;
+
+  const compressedWords = context.words
+    ? contextCompressor.compressTranscript(context.words, 500)
+    : null;
+
+  return JSON.stringify({
+    videoDuration: context.videoDuration,
+    instruction,
+    mode,
+    timeline: compressedTimeline,
+    transcript: compressedWords,
+    scenes: context.scenes,
+    speakers: context.speakers,
+    beats: context.beats,
+    silences: context.silences,
+    emotions: context.emotions,
+    visualCaptions: context.visualCaptions,
+  });
 }
 
 export async function generatePlan(
@@ -221,18 +271,7 @@ JSON output schema:
   ]
 }`;
 
-  const userPrompt = JSON.stringify({
-    videoDuration: context.videoDuration,
-    instruction,
-    mode,
-    transcript: context.words,
-    scenes: context.scenes,
-    speakers: context.speakers,
-    beats: context.beats,
-    silences: context.silences,
-    emotions: context.emotions,
-    visualCaptions: context.visualCaptions,
-  });
+  const userPrompt = buildDirectorPrompt(context, instruction, mode);
 
   if (options.signal?.aborted) throw new Error('Aborted');
 

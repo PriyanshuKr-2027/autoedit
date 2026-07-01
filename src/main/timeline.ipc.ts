@@ -1,39 +1,155 @@
 import { ipcMain } from 'electron';
-import {
-  setTimeline,
-  setMediaManifest,
-  setProjectDir,
-  executePlan,
-  addTrack,
-} from './timelineExecutor.service';
-import { Timeline } from '../shared/types/timeline';
-import { MediaManifest } from './projectStore.service';
+import * as executor from './timelineExecutor.service';
 
 export function registerTimelineIpcHandlers(): void {
-  // Sync the timeline from renderer to main process
-  ipcMain.on('timeline:sync', (_event, timeline: Timeline) => {
-    setTimeline(timeline, true); // skip broadcast because the renderer is already updated
+  // timeline:get
+  ipcMain.handle('timeline:get', () => ({
+    timeline: executor.getTimeline(),
+    transitions: executor.getTransitions(),
+  }));
+
+  // Add track
+  ipcMain.handle('timeline:addTrack', (_e, { type, name }) => {
+    return executor.addTrack(type, name);
   });
 
-  // Sync the manifest from renderer to main process
-  ipcMain.on('manifest:sync', (_event, manifest: MediaManifest) => {
-    setMediaManifest(manifest);
+  // Remove track
+  ipcMain.handle('timeline:removeTrack', (_e, { trackId }) => {
+    executor.removeTrack(trackId);
+    return { success: true };
   });
 
-  // Sync the projectDir from renderer to main process
-  ipcMain.on('projectDir:sync', (_event, projectDir: string | null) => {
-    setProjectDir(projectDir);
+  // Reorder track
+  ipcMain.handle('timeline:reorderTrack', (_e, { trackId, newIndex }) => {
+    executor.reorderTrack(trackId, newIndex);
+    return { success: true };
   });
 
-  // Add a track to the timeline from the renderer process
-  ipcMain.handle('timeline:addTrack', (_event, { type, name }) => {
-    return addTrack(type, name);
+  // Group selected tracks
+  ipcMain.handle('timeline:groupSelectedTracks', (_e, { trackIds }) => {
+    executor.groupSelectedTracks(trackIds);
+    return { success: true };
   });
 
-  // Execute in-app agent's mock/real plan steps
+  // Add clip
+  ipcMain.handle('timeline:addClip', (_e, { trackId, clip }) => {
+    return executor.addClip(trackId, clip);
+  });
+
+  // Remove clip
+  ipcMain.handle('timeline:removeClip', (_e, { clipId }) => {
+    executor.removeClip(clipId);
+    return { success: true };
+  });
+
+  // Move clip
+  ipcMain.handle('timeline:moveClip', (_e, { clipId, newStartFrame, newTrackId }) => {
+    executor.moveClip(clipId, newStartFrame, newTrackId);
+    return { success: true };
+  });
+
+  // Trim clip
+  ipcMain.handle('timeline:trimClip', (_e, { clipId, edge, newFrame }) => {
+    executor.trimClip(clipId, edge, newFrame);
+    return { success: true };
+  });
+
+  // Split clip
+  ipcMain.handle('timeline:splitClip', (_e, { clipId, atFrame }) => {
+    return executor.splitClip(clipId, atFrame);
+  });
+
+  // Ripple delete
+  ipcMain.handle('timeline:rippleDelete', (_e, { clipId }) => {
+    executor.rippleDelete(clipId);
+    return { success: true };
+  });
+
+  // Set clip property
+  ipcMain.handle('timeline:setClipProperty', (_e, { clipId, property, value }) => {
+    executor.setClipProperty(clipId, property, value);
+    return { success: true };
+  });
+
+  // Set track property
+  ipcMain.handle('timeline:setTrackProperty', (_e, { trackId, property, value }) => {
+    executor.setTrackProperty(trackId, property, value);
+    return { success: true };
+  });
+
+  // Add transition
+  ipcMain.handle('timeline:addTransition', (_e, transition) => {
+    executor.addTransition(transition);
+    return { success: true };
+  });
+
+  // Remove transition
+  ipcMain.handle('timeline:removeTransition', (_e, { transitionId }) => {
+    executor.removeTransition(transitionId);
+    return { success: true };
+  });
+
+  // Add keyframe
+  ipcMain.handle('timeline:addKeyframe', (_e, { clipId, property, frame, value, interpolation }) => {
+    executor.addKeyframe(clipId, property, frame, value, interpolation);
+    return { success: true };
+  });
+
+  // Remove keyframe
+  ipcMain.handle('timeline:removeKeyframe', (_e, { clipId, property, frameIndex }) => {
+    executor.removeKeyframe(clipId, property, frameIndex);
+    return { success: true };
+  });
+
+  // Add overlay
+  ipcMain.handle('timeline:addOverlay', (_e, { clipId, overlay }) => {
+    return executor.addOverlay(clipId, overlay);
+  });
+
+  // Remove overlay
+  ipcMain.handle('timeline:removeOverlay', (_e, { clipId, overlayId }) => {
+    executor.removeOverlay(clipId, overlayId);
+    return { success: true };
+  });
+
+  // Sync - called on renderer startup
+  ipcMain.handle('timeline:sync', () => ({
+    timeline: executor.getTimeline(),
+    transitions: executor.getTransitions(),
+  }));
+
+  // Push update
+  ipcMain.handle('timeline:pushUpdate', (_e, { timeline, transitions }) => {
+    const t = { ...timeline };
+    if (transitions) {
+      t.transitions = transitions;
+    }
+    executor.setTimeline(t, { silent: true });
+    return { success: true };
+  });
+
+  // Undo
+  ipcMain.handle('timeline:undo', () => {
+    executor.undo();
+    return { success: true };
+  });
+
+  // Redo
+  ipcMain.handle('timeline:redo', () => {
+    executor.redo();
+    return { success: true };
+  });
+
+  // Push undo snapshot
+  ipcMain.handle('timeline:pushUndoSnapshot', () => {
+    executor.pushUndo();
+    return { success: true };
+  });
+
+  // Execute mock plan steps
   ipcMain.handle('agent:executePlan', async (_event, steps: Array<{ type: string; description: string }>) => {
     try {
-      const results = await executePlan(steps);
+      const results = await executor.executePlan(steps);
       return results;
     } catch (err: any) {
       console.error('Failed to execute plan:', err);
@@ -43,4 +159,3 @@ export function registerTimelineIpcHandlers(): void {
 }
 
 export const registerTimelineHandlers = registerTimelineIpcHandlers;
-

@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { Transition, XfadeTransition } from '../../shared/types/transition';
-import { useTimelineStore } from './timelineStore';
+import { useTimelineStore, _suppressPush } from './timelineStore';
 
 export interface TransitionState {
   transitions: Transition[];
@@ -8,6 +8,17 @@ export interface TransitionState {
   removeTransition: (id: string) => void;
   updateTransition: (id: string, patch: Partial<Transition>) => void;
   getTransitionBetween: (clipAId: string, clipBId: string) => Transition | undefined;
+  setTransitions: (transitions: Transition[]) => void;
+}
+
+function pushTransitionsToMain() {
+  if (_suppressPush) return;
+  const timeline = useTimelineStore.getState().timeline;
+  const transitions = useTransitionStore.getState().transitions;
+  if (window.api && typeof window.api.timelinePushUpdate === 'function') {
+    window.api.timelinePushUpdate(timeline, transitions)
+      .catch((err: any) => console.error('Transition sync failed:', err));
+  }
 }
 
 function shiftClipStartFrame(clipId: string, delta: number) {
@@ -30,14 +41,11 @@ function shiftClipStartFrame(clipId: string, delta: number) {
     timeline: { ...state.timeline, tracks: newTracks },
     clips: newTracks.flatMap((t) => t.clips),
   });
-
-  if (window.api && typeof window.api.syncTimeline === 'function') {
-    window.api.syncTimeline({ ...state.timeline, tracks: newTracks });
-  }
 }
 
 export const useTransitionStore = create<TransitionState>((set, get) => ({
   transitions: [],
+  setTransitions: (transitions) => set({ transitions }),
 
   addTransition: (t) => {
     set((state) => {
@@ -45,6 +53,7 @@ export const useTransitionStore = create<TransitionState>((set, get) => ({
       shiftClipStartFrame(t.betweenClipB, -t.durationFrames);
       return { transitions: [...state.transitions, t] };
     });
+    pushTransitionsToMain();
   },
 
   removeTransition: (id) => {
@@ -56,6 +65,7 @@ export const useTransitionStore = create<TransitionState>((set, get) => ({
       }
       return { transitions: state.transitions.filter((t) => t.id !== id) };
     });
+    pushTransitionsToMain();
   },
 
   updateTransition: (id, patch) => {
@@ -73,6 +83,7 @@ export const useTransitionStore = create<TransitionState>((set, get) => ({
       });
       return { transitions };
     });
+    pushTransitionsToMain();
   },
 
   getTransitionBetween: (clipAId, clipBId) => {
