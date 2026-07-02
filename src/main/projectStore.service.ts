@@ -79,7 +79,7 @@ export async function loadProject(
   const manifestIds = new Set(Object.keys(manifest.assets));
   for (const track of timeline.tracks) {
     for (const clip of track.clips) {
-      if (clip.mediaType !== 'text' && !manifestIds.has(clip.mediaRef)) {
+      if (clip.mediaType !== 'text' && clip.mediaType !== 'motionGraphic' && !manifestIds.has(clip.mediaRef)) {
         throw new Error(
           `Validation failed: clip "${clip.id}" references mediaRef "${clip.mediaRef}" which is not in the media manifest.`
         );

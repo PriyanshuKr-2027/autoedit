@@ -66,7 +66,7 @@ export async function executeAction(
     case 'ADD_CAPTION': {
       console.log(`[Executor] executing ADD_CAPTION style=${params.style} (running Whisper transcription fallback chain)`);
       const { syncToWhisper } = require('./subtitleSync.service');
-      const track = await syncToWhisper(videoPath, params.language || 'auto');
+      const track = await syncToWhisper(videoPath, params.language || 'auto', params.emotionAware);
       const timeline = getTimeline();
       const fps = timeline.fps || 30;
       
@@ -102,7 +102,8 @@ export async function executeAction(
             alignment: 'center',
             bold: true,
             italic: false
-          }
+          },
+          emotion: seg.dominantEmotion,
         });
       }
       break;

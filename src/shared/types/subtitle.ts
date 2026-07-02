@@ -1,9 +1,23 @@
+export type EmotionLabel =
+  | 'neutral'
+  | 'excited'
+  | 'happy'
+  | 'angry'
+  | 'sad'
+  | 'fearful'
+  | 'surprised'
+  | 'sarcastic'
+  | 'serious'
+  | 'urgent';
+
 export interface SubtitleWord {
   word: string;
   startSec: number;
   endSec: number;
   confidence?: number; // 0-1, from Whisper
   highlighted?: boolean; // for karaoke mode — word currently being spoken
+  emotion?: EmotionLabel;
+  emotionScore?: number;
 }
 
 export interface SubtitleSegment {
@@ -15,6 +29,7 @@ export interface SubtitleSegment {
   speaker?: string; // from diarization: "Speaker 1", "Speaker 2"
   style?: SubtitleStyle; // per-segment style override
   locked?: boolean; // prevent auto-repositioning
+  dominantEmotion?: EmotionLabel;
 }
 
 export interface SubtitleStyle {
@@ -46,6 +61,8 @@ export interface SubtitleStyle {
   strokeColor?: string;
   strokeWidth?: number;
   textShadow?: string;
+  emotionAware?: boolean;
+  emotionStyleMap?: Partial<Record<EmotionLabel, Partial<SubtitleStyle>>>;
 }
 
 export interface SubtitleTrack {

@@ -2,8 +2,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import ffmpeg from 'fluent-ffmpeg';
-import { SubtitleSegment, SubtitleStyle, SubtitleTrack, SubtitleWord } from '../../shared/types/subtitle';
+import { SubtitleSegment, SubtitleStyle, SubtitleTrack, SubtitleWord, EmotionLabel } from '../../shared/types/subtitle';
 import { transcribe } from './transcription.service';
+import { llmComplete } from './llmRouter.service';
+import { SYSTEM_PROMPTS } from './systemPrompts';
+import { getCachedEmotionScores } from './director.service';
 
 // Helper to convert hexadecimal RGB/RGBA or color string to ASS format: &HAABBGGRR
 function toAssColor(colorStr: string, opacity = 1.0): string {
@@ -267,11 +270,11 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
   return header + events + '\n';
 }
 
-export async function syncToWhisper(clipPath: string, language?: string): Promise<SubtitleTrack> {
+export async function syncToWhisper(clipPath: string, language?: string, emotionAware?: boolean): Promise<SubtitleTrack> {
   console.log(`[subtitleSync] Starting auto-sync transcription on file: ${clipPath}`);
   const result = await transcribe(clipPath, language);
 
-  const segments: SubtitleSegment[] = [];
+  let segments: SubtitleSegment[] = [];
   const words: SubtitleWord[] = (result.words || []).map((w) => ({
     word: w.word,
     startSec: w.start,
@@ -342,7 +345,14 @@ export async function syncToWhisper(clipPath: string, language?: string): Promis
     position: 'bottom',
     textAlign: 'center',
     animation: 'none',
+    emotionAware: emotionAware ?? false,
   };
+
+  if (emotionAware) {
+    console.log(`[subtitleSync] Classifying segment emotions for: ${clipPath}`);
+    segments = await classifySegmentEmotions(segments, clipPath);
+  }
+
 
   const track: SubtitleTrack = {
     id: `sub-track-${Math.random().toString(36).substring(2, 9)}`,
@@ -411,4 +421,102 @@ export async function resyncSegment(segment: SubtitleSegment, videoPath: string)
     fs.unlink(slicedAudioPath, () => {});
     return segment; // fallback
   }
+}
+
+function chunkArray<T>(arr: T[], size: number): T[][] {
+  const result: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) {
+    result.push(arr.slice(i, i + size));
+  }
+  return result;
+}
+
+function mapPythonEmotion(label: string): EmotionLabel {
+  const lower = label.toLowerCase();
+  switch (lower) {
+    case 'happy': return 'happy';
+    case 'angry': return 'angry';
+    case 'sad': return 'sad';
+    case 'fearful': return 'fearful';
+    case 'surprised': return 'surprised';
+    case 'excited': return 'excited';
+    case 'disgusted': return 'angry'; // Map disgusted to angry
+    default: return 'neutral';
+  }
+}
+
+function mergeEmotionScores(segments: SubtitleSegment[], cachedScores: any[]): SubtitleSegment[] {
+  // cachedScores: array of { time: number, emotion: string, score: number }
+  return segments.map(seg => {
+    // Find the closest emotion score temporally to the center of this segment
+    const midPoint = (seg.startSec + seg.endSec) / 2;
+    let bestScore: any = null;
+    let minDiff = Infinity;
+    for (const score of cachedScores) {
+      if (score.time >= seg.startSec && score.time <= seg.endSec) {
+        const diff = Math.abs(score.time - midPoint);
+        if (diff < minDiff) {
+          minDiff = diff;
+          bestScore = score;
+        }
+      }
+    }
+    if (bestScore) {
+      return {
+        ...seg,
+        dominantEmotion: mapPythonEmotion(bestScore.emotion)
+      };
+    }
+    return { ...seg, dominantEmotion: 'neutral' };
+  });
+}
+
+function applyEmotionResults(batch: SubtitleSegment[], llmResults: Record<string, { emotion: string; score: number }>) {
+  for (const seg of batch) {
+    const res = llmResults[seg.id];
+    if (res && res.emotion) {
+      seg.dominantEmotion = mapPythonEmotion(res.emotion);
+    } else {
+      seg.dominantEmotion = 'neutral';
+    }
+  }
+}
+
+export async function classifySegmentEmotions(
+  segments: SubtitleSegment[],
+  audioPath?: string
+): Promise<SubtitleSegment[]> {
+  if (!segments || segments.length === 0) return segments;
+
+  if (audioPath) {
+    try {
+      const cached = await getCachedEmotionScores(audioPath);
+      if (cached && cached.length > 0) {
+        return mergeEmotionScores(segments, cached);
+      }
+    } catch (err) {
+      console.warn('[classifySegmentEmotions] Failed to read cached emotion scores:', err);
+    }
+  }
+
+  // Fallback: text-only classification via LLM, batched
+  const batches = chunkArray(segments, 20);
+  for (const batch of batches) {
+    try {
+      const payload = JSON.stringify(batch.map(s => ({ id: s.id, text: s.text })));
+      const result = await llmComplete(
+        SYSTEM_PROMPTS.CAPTION_EMOTION,
+        payload,
+        { jsonMode: true, maxTokens: 1000 }
+      );
+      
+      const clean = result.text.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
+      const parsed = JSON.parse(clean);
+      applyEmotionResults(batch, parsed);
+    } catch (err) {
+      console.warn('[classifySegmentEmotions] LLM batch failed:', err);
+    }
+  }
+  
+  return segments;
 }

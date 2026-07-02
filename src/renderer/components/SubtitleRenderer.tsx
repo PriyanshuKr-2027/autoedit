@@ -2,6 +2,8 @@ import React, { useMemo } from 'react';
 import { useSubtitleStore } from '../store/subtitleStore';
 import { useTimelineStore } from '../store/timelineStore';
 import { SubtitleSegment, SubtitleStyle } from '../../shared/types/subtitle';
+import { resolveEmotionStyle } from '../../shared/utils/emotionStyles';
+
 
 // ── Active word index calculation ─────────────────────────────────────────────
 function getActiveWordIndex(seg: SubtitleSegment, timeSec: number): number {
@@ -178,7 +180,22 @@ export default function SubtitleRenderer({
 
   if (!activeTrack || !activeSeg || canvasHeight === 0) return null;
 
-  const style = activeSeg.style || activeTrack.defaultStyle;
+  // Resolve emotion style dynamically
+  const baseStyle = activeSeg.style || activeTrack.defaultStyle;
+  const style = resolveEmotionStyle(baseStyle, activeSeg.dominantEmotion);
+
+  // Dynamically inject font if needed (e.g. Caveat)
+  if (style.fontFamily && style.fontFamily !== 'Inter') {
+    const fontId = `font-${style.fontFamily.replace(/\s+/g, '-')}`;
+    if (!document.getElementById(fontId)) {
+      const link = document.createElement('link');
+      link.id = fontId;
+      link.rel = 'stylesheet';
+      link.href = `https://fonts.googleapis.com/css2?family=${style.fontFamily.replace(/\s+/g, '+')}:wght@400;700&display=swap`;
+      document.head.appendChild(link);
+    }
+  }
+
   const containerStyle = buildContainerStyle(style, canvasHeight);
   const isKaraoke = style.animation === 'word-highlight';
 

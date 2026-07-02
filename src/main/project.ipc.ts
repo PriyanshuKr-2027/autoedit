@@ -106,11 +106,13 @@ export function registerProjectIpcHandlers() {
   // project:save — saves timeline and manifest to an existing projectDir
   ipcMain.handle(
     'project:save',
-    async (_e, { projectDir, timeline, manifest }: { projectDir: string; timeline: Timeline; manifest: MediaManifest }) => {
-      await saveProject(projectDir, timeline, manifest);
+    async (_e, { projectDir, dir, timeline, manifest }: { projectDir?: string; dir?: string; timeline: Timeline; manifest: MediaManifest }) => {
+      const finalDir = projectDir || dir;
+      if (!finalDir) throw new Error('Missing project directory argument');
+      await saveProject(finalDir, timeline, manifest);
       setTimeline(timeline);
       setMediaManifest(manifest);
-      setProjectDir(projectDir);
+      setProjectDir(finalDir);
     }
   );
 

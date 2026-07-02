@@ -1575,6 +1575,7 @@ server.tool(
           bold: true,
           italic: false,
         },
+        emotion: seg.dominantEmotion,
       };
       addClip(subTrack.id, clip);
       addedClips.push(clip);
@@ -1594,10 +1595,11 @@ server.tool(
   {
     clipId: z.string(),
     language: z.string().optional(),
+    emotionAware: z.boolean().optional(),
   },
-  async ({ clipId, language }) => {
+  async ({ clipId, language, emotionAware }) => {
     const clipPath = getClipFilePath(clipId);
-    const track = await syncToWhisper(clipPath, language);
+    const track = await syncToWhisper(clipPath, language, emotionAware);
     return {
       content: [{ type: 'text', text: JSON.stringify(track, null, 2) }],
     };

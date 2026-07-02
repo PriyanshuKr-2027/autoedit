@@ -37,12 +37,12 @@ function resolveRemotionBundlePath(): string {
   if (envPath) return envPath;
 
   const candidates = [
-    path.join(process.cwd(), 'dist', 'renderer', 'index.html'),
-    path.join(process.cwd(), 'dist', 'index.html'),
-    path.join(process.cwd(), 'index.html'),
+    path.join(process.cwd(), 'dist', 'renderer'),
+    path.join(process.cwd(), 'dist'),
+    process.cwd(),
   ];
 
-  return pathToFileURL(candidates[0]).toString();
+  return candidates[0];
 }
 
 export async function bakeMotionGraphic(params: BakeMotionGraphicParams): Promise<string> {

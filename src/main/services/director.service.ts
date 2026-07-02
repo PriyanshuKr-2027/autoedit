@@ -64,7 +64,7 @@ export const EDIT_ACTIONS: Record<string, { params: string[]; description: strin
   CUT: { params: ['rangeStart', 'rangeEnd'], description: 'remove this time range entirely' },
   SET_SPEED: { params: ['rangeStart', 'rangeEnd', 'multiplier'], description: 'speed up/slow down a section' },
   REMOVE_SILENCE: { params: ['rangeStart', 'rangeEnd'], description: 'applies to a specific silence range (use rangeStart/rangeEnd in parameters)' },
-  ADD_CAPTION: { params: ['style'], description: 'usually a global_action' },
+  ADD_CAPTION: { params: ['style', 'emotionAware'], description: 'usually a global_action. set emotionAware=true for dynamic emotional styling' },
   EMPHASIZE_WORD: { params: ['word', 'style'], description: 'highlight a word with custom styles' },
   ADD_ZOOM: { params: ['scale', 'durationSeconds'], description: 'add zoom punch to the video at a timeline position' },
   REMOVE_ZOOM: { params: [], description: 'remove zoom effect' },
@@ -210,6 +210,20 @@ export async function collectContext(videoPath: string, opts: any = {}): Promise
   return context;
 }
 
+export async function getCachedEmotionScores(videoPath: string): Promise<EmotionScore[] | null> {
+  const vid = videoIdFor(videoPath);
+  const cacheFile = path.join(appEnv.getTempDir(), `${vid}_context.json`);
+  if (fs.existsSync(cacheFile)) {
+    try {
+      const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf-8'));
+      return cached.emotions || null;
+    } catch (err) {
+      return null;
+    }
+  }
+  return null;
+}
+
 function getAvailableActionsText() {
   return Object.entries(EDIT_ACTIONS).map(([actionName, def]) => {
     return `- ${actionName}: ${JSON.stringify(def.params)} — ${def.description}`;
@@ -254,6 +268,11 @@ RULES:
 2. All times must be in seconds (floating point numbers).
 3. Recommend zooms, cuts, B-rolls, caption styles, etc., from the AVAILABLE ACTIONS.
 4. Output MUST be valid JSON with the exact shape specified below.
+5. ALIGN EDITS WITH EMOTION TIME-SERIES:
+   - SFX: Match the query tone with the emotion (e.g. use "whoosh" or "riser" for excited/urgent builds, a "pop" or "ding" for happy/surprised, a "thud" or "low rumble" for sad/serious).
+   - B-ROLL: Align the stock query with the segment emotion (e.g. search "frustrated person" during angry/serious emotions, "laughing celebrating" during happy/excited emotions).
+   - MUSIC: Select music moods matching the dominant overall emotions (e.g. "somber" or "melancholy" for sad, "energetic beats" for excited/happy).
+   - ZOOMS & CUTS: Apply faster cuts and stronger zoom punches (scale 1.25 - 1.35) during excited, surprised, or angry peaks. Keep zooms subtle or non-existent during sad or serious sections.
 
 AVAILABLE ACTIONS:
 ${getAvailableActionsText()}
@@ -299,7 +318,7 @@ Available actions (return as JSON array of action objects: [{"action": "ACTION_N
 - CUT: {"rangeStart": number, "rangeEnd": number} — remove this time range entirely
 - SET_SPEED: {"rangeStart": number, "rangeEnd": number, "multiplier": number} — speed up/slow down a section
 - REMOVE_SILENCE: {"rangeStart": number, "rangeEnd": number} — remove silence
-- ADD_CAPTION: {"style": string} — add styled captions
+- ADD_CAPTION: {"style": string, "emotionAware": boolean} — add styled captions
 - EMPHASIZE_WORD: {"word": string, "style": object} — highlight a word
 - ADD_ZOOM: {"scale": number, "durationSeconds": number} — add zoom punch
 - REMOVE_ZOOM: {} — remove zoom
@@ -328,7 +347,11 @@ export async function parsePrompt(
 Parse the user's natural language request into a JSON array of edit actions.
 Video Duration: ${context.videoDuration} seconds.
 ${SCHEMA_DESCRIPTION}
-Return ONLY a valid JSON array matching the edit actions schema. No markdown fences. No conversational text.`;
+Return ONLY a valid JSON array matching the edit actions schema. No markdown fences. No conversational text.
+ALIGNMENT RULES:
+- SFX/B-Roll/Music: Select queries/moods that align with the emotion profile of that timestamp.
+- Zooms/Cuts: Punchy scales (1.3+) for excited/surprised/angry; subtle scales or none for sad/serious.
+`;
 
   if (options.signal?.aborted) throw new Error('Aborted');
 

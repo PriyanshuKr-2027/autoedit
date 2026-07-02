@@ -1,6 +1,7 @@
 import { TextAnimation } from './textAnimation';
 import { MotionGraphic } from './motionGraphic';
 import { Overlay } from './overlay';
+import { EmotionLabel } from './subtitle';
 
 export interface Timeline {
   id: string;
@@ -59,6 +60,7 @@ export interface Clip {
   textAnimation?: TextAnimation;
   motionGraphicData?: MotionGraphic;
   overlays?: Overlay[];
+  emotion?: EmotionLabel; // Emotion associated with this clip
   // Keyframe tracks — null means use the scalar value above
   opacityTrack?: KeyframeTrack<number>;
   positionTrack?: KeyframeTrack<{x:number; y:number}>;
